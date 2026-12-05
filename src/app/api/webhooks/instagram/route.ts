@@ -2,7 +2,7 @@ import { after } from 'next/server';
 import { verifySignature, sendReply } from '@/lib/assistant/instagram';
 import { serviceClient } from '@/lib/assistant/server';
 import { getCatalog, matchApprovedFaq } from '@/lib/assistant/agent';
-import { ruleReply } from '@/lib/assistant/rules';
+import { ruleReply, needsHuman } from '@/lib/assistant/rules';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
@@ -24,6 +24,7 @@ export async function POST(request:Request) {
   console.info('Instagram webhook: verified delivery');
   try {
     const db=serviceClient();
+    const senders=new Set<string>();
     for(const entry of Array.isArray(payload.entry)?payload.entry:[]){
       if(String(entry.id)!==account) continue;
       matched++;
@@ -31,24 +32,34 @@ export async function POST(request:Request) {
         if(!event.message?.mid || event.message.is_echo || String(event.recipient?.id)!==account || !event.sender?.id) continue;
         const timestamp=Number(event.timestamp);
         if(!Number.isFinite(timestamp)||timestamp<=0||timestamp>Date.now()+60000) continue;
+        const sender=String(event.sender.id);
         const body=typeof event.message.text==='string'?event.message.text.slice(0,2000):'[Media or unsupported message]';
-        const {data,error}=await db.from('assistant_messages').upsert({external_id:String(event.message.mid),sender_id:String(event.sender.id),received_at:new Date(timestamp).toISOString(),body},{onConflict:'external_id',ignoreDuplicates:true}).select('id').maybeSingle();
-        if(error) throw error;
-        if(data)stored++;
-        if(!data || typeof event.message.text!=='string') continue;
-        // Default is off. Only narrow deterministic rules may send automatically.
-        after(async()=>{
-        const {data:settings}=await db.from('assistant_settings').select('auto_rules,auto_ai_faq,faq').eq('id',true).single();
-        if(settings?.auto_rules||settings?.auto_ai_faq){
-          try {
-            const draft=ruleReply(body,await getCatalog(db),settings.faq || []);
-            if(draft?.autoSafe && settings.auto_rules) await sendReply(data.id,draft.text);
-            else if(!draft && settings.auto_ai_faq){const approved=await matchApprovedFaq(body,settings.faq||[]); if(approved?.autoSafe) await sendReply(data.id,approved.text);}
-          }catch{/* message retained for admin review */}
-        }
-        });
+        const {data,error}=await db.from('assistant_messages').upsert({external_id:String(event.message.mid),sender_id:sender,received_at:new Date(timestamp).toISOString(),body,status:typeof event.message.text!=='string'||needsHuman(body)?'review':'pending'},{onConflict:'external_id',ignoreDuplicates:true}).select('id').maybeSingle();
+        if(error)throw error;
+        if(data){stored++;senders.add(sender);}
       }
     }
+    if(senders.size)after(async()=>{
+      const {data:settings}=await db.from('assistant_settings').select('auto_rules,auto_ai_faq,faq').eq('id',true).single();
+      if(!settings)return;
+      let catalog;
+      try{catalog=await getCatalog(db);}catch{return;}
+      for(const sender of senders){
+        try{
+          const {data:history}=await db.from('assistant_messages').select('id,body,status').eq('sender_id',sender).order('received_at',{ascending:false}).order('created_at',{ascending:false}).limit(20);
+          const latest=history?.[0];
+          if(!latest||latest.status!=='pending')continue;
+          // A previous unanswered handoff, multiple open questions, or unsupported intent stays with staff.
+          const open=[];for(const m of history||[]){if(m.status==='sent')break;open.push(m);}
+          const hardReview=open.some(m=>m.status==='review'||m.status==='uncertain'||needsHuman(m.body));
+          if(hardReview||open.length>1){await db.from('assistant_messages').update({status:'review'}).eq('id',latest.id).eq('status','pending');continue;}
+          const draft=ruleReply(latest.body,catalog,settings.faq||[]);
+          if(draft?.autoSafe){if(settings.auto_rules)await sendReply(latest.id,draft.text,true);continue;}
+          if(settings.auto_ai_faq){const approved=await matchApprovedFaq(latest.body,settings.faq||[]);if(approved?.autoSafe){await sendReply(latest.id,approved.text,true);continue;}}
+          await db.from('assistant_messages').update({status:'review'}).eq('id',latest.id).eq('status','pending');
+        }catch{/* retained for staff */}
+      }
+    });
     console.info('Instagram webhook: processed',{matched,stored});
     return new Response('OK');
   }catch{console.warn('Instagram webhook: persistence failed');return new Response('Temporary error',{status:503});}
