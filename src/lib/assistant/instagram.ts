@@ -39,14 +39,14 @@ export async function sendReply(id: string, text: string, automatic=false) {
 type GraphMessage = {id?: string; created_time?: string; from?: {id?: string}; to?: {data?: {id?: string}[]}; message?: string};
 
 // Fallback for an administrator when webhook delivery is unavailable.
-// Import the open inbound sequence (up to ten messages each) without sending replies.
-export async function syncInstagramInbox() {
+// Import the open inbound sequence. Only newly observed, recent single-message
+// conversations may auto-reply during an authenticated dashboard polling session.
+export async function syncInstagramInbox(freshSince?: number) {
   const db=serviceClient();
   const version=process.env.INSTAGRAM_GRAPH_VERSION, account=process.env.INSTAGRAM_ACCOUNT_ID, token=process.env.INSTAGRAM_ACCESS_TOKEN;
   if(!version || !/^v\d+\.\d+$/.test(version) || !account || !/^\d+$/.test(account) || !token) throw new Error('Instagram credentials not configured');
   const {data:settings,error:settingsError}=await db.from('assistant_settings').select('auto_rules,auto_ai_faq,faq').eq('id',true).single();
   if(settingsError||!settings)throw new Error('Assistant settings could not be loaded');
-  if(settings.auto_rules||settings.auto_ai_faq)throw new Error('Turn off automatic replies before importing messages manually.');
   const url=new URL(`https://graph.facebook.com/${version}/${account}/conversations`);
   url.searchParams.set('platform','instagram');
   url.searchParams.set('limit','10');
@@ -57,6 +57,8 @@ export async function syncInstagramInbox() {
   if(!Array.isArray(payload.data))throw new Error('Unexpected response from Instagram');
   const catalog=await getCatalog(db);
   const now=Date.now();
+  const cutoff=typeof freshSince==='number'?Math.max(now-120000,Math.min(freshSince,now)):now;
+  const candidates=new Map<string,string>();
   const rows=payload.data.slice(0,10).flatMap(conversation=>{
     const open:GraphMessage[]=[];
     for(const m of (conversation.messages?.data||[]).slice(0,10)){
@@ -65,12 +67,27 @@ export async function syncInstagramInbox() {
       if(!m.id||!m.from?.id||!/^\d+$/.test(m.from.id)||!m.to?.data?.some(r=>r.id===account)||!Number.isFinite(time)||time<now-24*60*60*1000||time>now+60000)continue;
       open.push(m);
     }
-    return open.map(m=>({external_id:m.id!,sender_id:m.from!.id!,received_at:new Date(m.created_time!).toISOString(),body:typeof m.message==='string'?m.message.slice(0,2000):'[Media or unsupported message]',status:open.length===1&&typeof m.message==='string'&&ruleReply(m.message,catalog,settings.faq||[])?'pending':'review'}));
+    return open.map(m=>{
+      const draft=open.length===1&&typeof m.message==='string'?ruleReply(m.message,catalog,settings.faq||[]):null;
+      if(settings.auto_rules&&draft?.autoSafe&&Date.parse(m.created_time!)>=cutoff&&freshSince!==undefined)candidates.set(m.id!,draft.text);
+      return {external_id:m.id!,sender_id:m.from!.id!,received_at:new Date(m.created_time!).toISOString(),body:typeof m.message==='string'?m.message.slice(0,2000):'[Media or unsupported message]',status:draft?.autoSafe?'pending':'review'};
+    });
   });
   if(!rows.length)return {imported:0,checked:payload.data.length};
-  const {data,error}=await db.from('assistant_messages').upsert(rows,{onConflict:'external_id',ignoreDuplicates:true}).select('id');
+  const {data,error}=await db.from('assistant_messages').upsert(rows,{onConflict:'external_id',ignoreDuplicates:true}).select('id,external_id');
   if(error)throw new Error('Could not save messages to the inbox.');
-  return {imported:data?.length||0,checked:payload.data.length};
+  // Only the process that inserted a new message can send it; the webhook uses the same unique ID.
+  const eligible=(data||[]).filter(m=>candidates.has(m.external_id)).slice(0,3);
+  let sent=0;
+  await Promise.all(eligible.map(async m=>{
+    try{
+      const {data:current}=await db.from('assistant_settings').select('auto_rules').eq('id',true).single();
+      if(!current?.auto_rules)return;
+      await sendReply(m.id,candidates.get(m.external_id)!,true);
+      sent++;
+    }catch{console.warn('Instagram dashboard sync: automatic send not confirmed');}
+  }));
+  return {imported:data?.length||0,checked:payload.data.length,sent};
 }
 
 // Read-only preview: outbound brand text only, limited to recent conversations.
