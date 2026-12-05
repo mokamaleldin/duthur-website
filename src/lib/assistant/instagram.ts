@@ -59,3 +59,18 @@ export async function syncInstagramInbox() {
   if(error)throw new Error('Could not save messages to the inbox.');
   return {imported:data?.length||0,checked:payload.data.length};
 }
+
+// Read-only preview: outbound brand text only, limited to recent conversations.
+export async function readInstagramReplyExamples(): Promise<string[]> {
+  const version=process.env.INSTAGRAM_GRAPH_VERSION, account=process.env.INSTAGRAM_ACCOUNT_ID, token=process.env.INSTAGRAM_ACCESS_TOKEN;
+  if(!version || !/^v\d+\.\d+$/.test(version) || !account || !/^\d+$/.test(account) || !token)throw new Error('Instagram credentials not configured');
+  const url=new URL(`https://graph.facebook.com/${version}/${account}/conversations`);
+  url.searchParams.set('platform','instagram');
+  url.searchParams.set('limit','10');
+  url.searchParams.set('fields','id,messages.limit(10){id,created_time,from,message}');
+  const response=await fetch(url,{headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(12000)});
+  if(!response.ok)throw new Error('Instagram could not return reply examples');
+  const payload=await response.json() as {data?:{messages?:{data?:GraphMessage[]}}[]};
+  if(!Array.isArray(payload.data))throw new Error('Unexpected response from Instagram');
+  return [...new Set(payload.data.slice(0,10).flatMap(c=>(c.messages?.data||[]).slice(0,10)).filter(m=>m.from?.id===account&&typeof m.message==='string'&&m.message.trim()).map(m=>m.message!.trim().slice(0,1000)))].slice(0,20);
+}
