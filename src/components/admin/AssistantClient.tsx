@@ -88,13 +88,13 @@ export function AssistantClient(){
     <section className="admin-card">
       <h2>Setup checklist</h2>
       <ol style={{lineHeight:1.9,paddingLeft:22}}>
-       <li><a href="https://developers.facebook.com/apps/" target="_blank" rel="noreferrer">Meta Developers</a>: create an app with Instagram Login and authorize your professional account.</li>
+       <li><a href="https://developers.facebook.com/apps/" target="_blank" rel="noreferrer">Meta Developers</a>: create an app with Instagram API Unified Login and authorize your professional account (instagram_basic, instagram_manage_messages).</li>
        <li><a href="https://vercel.com/mohamedkeliwas-projects/duthur-new/settings/environment-variables" target="_blank" rel="noreferrer">Vercel environment variables</a>: add Instagram credentials privately to Production, not in this page or GitHub.</li>
        <li>Configure the webhook below using the same verification token. Subscribe to messages and the Instagram account.</li>
        <li>Send a test DM and confirm it appears in Inbox before enabling automatic replies.</li>
        <li>Optional: <a href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">OpenAI API key</a> · <a href="https://platform.openai.com/settings/organization/billing/overview" target="_blank" rel="noreferrer">API billing</a>. Add OPENAI_API_KEY securely in Vercel, redeploy, then enable AI drafts. Free replies work without this.</li>
       </ol>
     </section>
-    <section className="admin-card"><h2>Instagram integration</h2><p>Webhook URL: <code>https://www.duthur.co/api/webhooks/instagram</code></p><p className="assistant-muted">Configuration requires Meta Instagram Login, messaging permissions, account ID, access token, app secret and verification token. A configured badge does not verify Meta authorization. Start in manual review mode.</p></section>
+    <section className="admin-card"><h2>Instagram integration</h2><p>Webhook URL: <code>https://www.duthur.co/api/webhooks/instagram</code></p><p className="assistant-muted">Configuration requires Meta Unified Login, messaging permissions, account ID, access token, app secret and verification token. A configured badge does not verify Meta authorization. Start in manual review mode.</p></section>
   </div>;
 }
