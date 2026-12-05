@@ -17,7 +17,7 @@ export function AssistantClient(){
   useEffect(()=>{refresh().catch(e=>setNotice(e.message));const timer=setInterval(()=>{if(document.visibilityState==='visible')refresh(true).catch(()=>{});},10000);return()=>clearInterval(timer);},[]);
   async function run(action:Record<string,unknown>,done?:(value:any)=>void,reload=false){
     setBusy(true);setNotice('');
-    try{const res=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(action)}),body=await res.json();if(!res.ok)throw Error(body.error||'Request failed');done?.(body);if(reload)await refresh();}
+    try{const res=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(action)}),body=await res.json();if(!res.ok)throw Error(body.error||'Request failed');done?.(body);if(reload)await refresh(action.action!=='settings');}
     catch(e){setNotice(e instanceof Error?e.message:'Request failed');}finally{setBusy(false);}
   }
   const updateFaq=(i:number,changes:Partial<Faq>)=>setSettings(prev=>prev?{...prev,faq:prev.faq.map((entry,n)=>n===i?{...entry,...changes}:entry)}:prev);
@@ -35,13 +35,13 @@ export function AssistantClient(){
       <div><span>Reserved AI budget / $5</span><strong>${((data?.usage?.reserved_microusd??0)/1e6).toFixed(2)}</strong><progress style={{width:"100%"}} max={5000000} value={data?.usage?.reserved_microusd??0}/><small>Conservative budget; not the invoice.</small></div>
     </div>
     <section className="admin-card">
-      <h2>Instagram inbox</h2>
-      <p className="assistant-muted">Latest 100 incoming messages. Refreshes automatically every 10 seconds while open. AI drafts require review; approved FAQs and simple rules can reply automatically.</p>
+      <div className="assistant-actions"><h2>Instagram inbox</h2><button className="assistant-button secondary" disabled={busy||!data?.instagramConfigured||data?.settings.auto_rules||data?.settings.auto_ai_faq} onClick={()=>run({action:'sync'},r=>setNotice(`Instagram sync: ${r.imported} new message(s), ${r.checked} conversations checked.`),true)}>Sync Instagram</button></div>
+      <p className="assistant-muted">Latest 100 incoming messages. Refreshes automatically every 10 seconds while open. Sync Instagram manually imports the latest unanswered message from up to 10 recent conversations within 24 hours, without sending any replies. Available when automatic replies are off.</p>
       <div className="assistant-inbox">
         <div className="assistant-list">
           <select aria-label="Filter messages" value={filter} onChange={e=>setFilter(e.target.value)}><option value="pending">Needs reply</option><option value="all">All messages</option><option value="sent">Sent</option><option value="uncertain">Verify delivery</option></select>
           {data?.messages.filter(m=>filter==='all'||(filter==='pending'?['pending','review'].includes(m.status):m.status===filter)).map(m=><button key={m.id} className={'assistant-message '+(m.id===selected?'chosen':'')} onClick={()=>{setSelected(m.id);setReply(m.reply||'');}}><span><strong>Instagram · {m.sender_id.slice(-6)}</strong><small>{m.status}</small></span><p dir="auto">{m.body}</p><small>{new Date(m.received_at).toLocaleString()}</small></button>)}
-          {!data?.messages.length&&<p className="assistant-muted">No incoming messages yet. Connect Instagram to receive new messages.</p>}
+          {!data?.messages.length&&<p className="assistant-muted">No incoming messages yet. Try Sync Instagram if webhook delivery is unavailable.</p>}
         </div>
         <div className="assistant-thread">
           {msg?<><h3>Conversation</h3><p dir="auto" className="assistant-bubble">{msg.body}</p><small className="assistant-muted">{new Date(msg.received_at).toLocaleString()} · {msg.status}</small>
