@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 type Message={id:string;sender_id:string;received_at:string;body:string;status:string;reply:string|null;replied_at?:string|null};
 type Faq={question:string;aliases:string[];answer:string};
@@ -17,6 +17,8 @@ export function AssistantClient(){
   const [data,setData]=useState<Data|null>(null),[settings,setSettings]=useState<Settings|null>(null);
   const [tab,setTab]=useState<Tab>('inbox'),[selected,setSelected]=useState<string|null>(null),[draft,setDraft]=useState<{id:string;text:string}|null>(null);
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[filter,setFilter]=useState('all'),[search,setSearch]=useState('');
+  const syncCursor=useRef(Date.now()), syncRunning=useRef(false);
+  const [syncWarning,setSyncWarning]=useState('');
   const [examples,setExamples]=useState<string[]>([]),[exampleText,setExampleText]=useState('');
   async function refresh(updateSettings=false){
     const res=await fetch(api,{cache:'no-store'}),body=await res.json();
@@ -38,11 +40,31 @@ export function AssistantClient(){
   const setReply=(text:string)=>{if(msg)setDraft({id:msg.id,text});};
   const actionable=!!msg&&pending(msg)&&Date.now()-Date.parse(msg.received_at)<24*60*60*1000;
   const autoOn=!!(data?.settings.auto_rules||data?.settings.auto_ai_faq);
+  async function syncFresh(){
+    if(syncRunning.current)return;
+    syncRunning.current=true;
+    const start=Date.now();
+    try{
+      const res=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'sync',freshSince:syncCursor.current})});
+      const body=await res.json();
+      if(!res.ok)throw Error(body.error||'Could not sync Instagram');
+      syncCursor.current=start;
+      setSyncWarning('');
+      await refresh();
+    }catch(e){setSyncWarning(e instanceof Error?e.message:'Could not sync Instagram');}
+    finally{syncRunning.current=false;}
+  }
+  useEffect(()=>{
+    if(!data?.instagramConfigured)return;
+    syncCursor.current=Date.now();
+    const timer=setInterval(()=>{void syncFresh();},30000);
+    return()=>clearInterval(timer);
+  },[data?.instagramConfigured]);
   const visible=groups.filter(g=>(filter==='all'||(filter==='review'?review(g[0]):g[0].status===filter))&&(!search.trim()||g[0].sender_id.includes(search.trim())||g.some(m=>m.body.toLowerCase().includes(search.toLowerCase().trim()))));
   const valid=!!settings&&settings.faq.every(f=>f.question.trim()&&f.answer.trim());
   const updateFaq=(i:number,change:Partial<Faq>)=>setSettings(s=>s?{...s,faq:s.faq.map((f,n)=>n===i?{...f,...change}:f)}:s);
   const save=()=>settings&&run({action:'settings',...settings,faq:settings.faq.map(f=>({...f,question:f.question.trim(),answer:f.answer.trim(),aliases:f.aliases.map(a=>a.trim()).filter(Boolean)}))},()=>setNotice('Saved.'),true);
-  const sync=()=>run({action:'sync'},r=>setNotice(r.imported+' new messages'),true);
+  const sync=()=>void syncFresh();
   const select=(g:Message[])=>{setSelected(g[0].sender_id);setDraft(null);};
   return <div className="assistant-screen assistant-v2">
     <div className="admin-title"><div><p>Customer service</p><h1>AI Assistant</h1></div><button className="assistant-button secondary" disabled={busy} onClick={()=>refresh().catch(e=>setNotice(e.message))}>Refresh</button></div>
@@ -55,13 +77,13 @@ export function AssistantClient(){
     {notice&&<p role="status" className="assistant-notice">{notice}</p>}
     {tab==='inbox'&&<section className="assistant-shell">
       <aside className="assistant-sidebar">
-        <div className="assistant-side-head"><h2>Conversations</h2><button className="assistant-button secondary" disabled={busy||!data?.instagramConfigured||autoOn} onClick={sync}>Sync</button></div>
+        <div className="assistant-side-head"><h2>Conversations</h2><button className="assistant-button secondary" disabled={busy||!data?.instagramConfigured} onClick={sync}>Sync</button></div>
         <input aria-label="Search conversations" placeholder="Search messages" value={search} onChange={e=>setSearch(e.target.value)}/>
         <div className="assistant-filters">{[['all','All'],['pending','Unanswered'],['review','Needs you'],['sent','Replied']].map(([id,label])=><button key={id} type="button" className={filter===id?'active':''} onClick={()=>setFilter(id)}>{label}</button>)}</div>
         <div className="assistant-conversations">{visible.map(g=>{const m=g[0];return <button type="button" disabled={busy} key={m.sender_id} className={'assistant-contact '+(selected===m.sender_id?'chosen':'')} onClick={()=>select(g)}><span className="assistant-avatar">IG</span><span className="assistant-contact-text"><span><strong>Instagram · {m.sender_id.slice(-6)}</strong><small>{date(m.received_at)}</small></span><span><span dir="auto">{m.body}</span>{pending(m)&&<i className={m.status==='review'?'needs-you':''} aria-label={statusLabel(m.status)}/>}</span></span></button>})}
           {!visible.length&&<p className="assistant-empty">No conversations found.</p>}
         </div>
-        {autoOn&&<p className="assistant-muted assistant-sync-note">Auto replies are on. Turn them off to sync manually.</p>}
+        {syncWarning?<p role="status" className="assistant-muted assistant-sync-note">{syncWarning}</p>:<p className="assistant-muted assistant-sync-note">{autoOn?'Auto replies on · inbox checks for new messages every 30 seconds while open.':'Inbox checks for new messages every 30 seconds while open.'}</p>}
       </aside>
       <div className="assistant-chat">
         {msg?<><header className="assistant-chat-head"><span className="assistant-avatar">IG</span><div><strong>Instagram · {msg.sender_id.slice(-6)}</strong><small>{statusLabel(msg.status)} · {current!.length} messages</small></div>{actionable&&<button className="assistant-button secondary assistant-handoff" disabled={busy} onClick={()=>run({action:'handoff',id:msg.id,review:msg.status!=='review'},()=>setNotice(msg.status==='review'?'Returned to inbox.':'Assigned to you.'),true)}>{msg.status==='review'?'Return to inbox':'Take over'}</button>}</header>
