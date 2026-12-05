@@ -12,6 +12,7 @@ const links = [
   ['/admin/finance', 'Finance'],
   ['/admin/discounts', 'Discounts'],
   ['/admin/messages', 'Messages'],
+  ['/admin/assistant', 'AI Assistant'],
   ['/admin/settings', 'Settings'],
 ];
 
