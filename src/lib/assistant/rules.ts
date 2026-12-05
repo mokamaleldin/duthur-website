@@ -1,40 +1,85 @@
 export type CatalogProduct = {
-  slug: string; title_ar: string; title_en: string; title_tr: string; base_price: number;
-  description_ar?: string; description_en?: string; description_tr?: string;
-  material_fit_ar?: string; material_fit_en?: string; material_fit_tr?: string;
-  size_chart?: unknown;
-  product_variants: { option_values: Record<string,string>; price: number; stock_quantity: number; active: boolean }[];
+  slug:string; title_ar:string; title_en:string; title_tr:string; base_price:number; compare_at_price?:number|null;
+  description_ar?:string; description_en?:string; description_tr?:string;
+  material_fit_ar?:string; material_fit_en?:string; material_fit_tr?:string; size_chart?:unknown;
+  product_variants:{option_values:Record<string,string>;price:number;compare_at_price?:number|null;stock_quantity:number;active:boolean}[];
 };
-export type Faq = { question: string; aliases: string[]; answer: string };
-export type Draft = { text: string; source: 'rule' | 'ai' | 'review'; autoSafe: boolean };
-const site = 'https://www.duthur.co';
-const normalize = (s: string) => s.toLowerCase().normalize('NFKC').replace(/[\u064b-\u065f\u0640]/g, '').replace(/[أإآ]/g,'ا').replace(/[^\p{L}\p{N}\s]/gu,' ').replace(/\s+/g,' ').trim();
-export function ruleReply(message: string, products: CatalogProduct[], faq: Faq[] = []): Draft | null {
-  const q = normalize(message);
-  const ar = /[\u0600-\u06ff]/.test(q);
-  const tr = !ar && /^(merhaba|selam|site|fiyat|ne kadar|web sitesi)/.test(q);
-  const locale = ar ? 'ar' : tr ? 'tr' : 'en';
-  const rule = (text: string): Draft => ({ text, source: 'rule', autoSafe: true });
-  if (/^(السلام عليكم|سلام عليكم|السلام عليكم ورحمة الله وبركاته|مرحبا|اهلا|hello|hi|hey|merhaba|selam)$/.test(q)) return rule(ar ? 'وعليكم السلام، أهلًا بيك في دُثُر! أنا المساعد الآلي، كيف أقدر أساعدك؟' : tr ? 'Merhaba! DUTHUR otomatik asistanıyım. Nasıl yardımcı olabilirim?' : 'Hi! I’m DUTHUR’s automated assistant. How can I help?');
-  if (/^(لينك|لينك الموقع|رابط الموقع|الموقع|website|website link|site|web sitesi)$/.test(q)) return rule(ar ? 'تقدر تشوف كل التصميمات على موقعنا: '+site+'/ar/products' : tr ? 'Tüm tasarımlar: '+site+'/tr/products' : 'Explore our designs: '+site+'/en/products');
-  // User-approved static answers are used only for exact normalized matches.
-  const matched = faq.filter(entry => [entry.question,...entry.aliases].some(value => normalize(value) === q));
-  if (matched.length === 1 && matched[0].answer.trim()) return rule(matched[0].answer.trim());
-  const price = /(?:سعر|بكام|بكم|كم سعر|كم السعر|price|how much|fiyat|ne kadar)/.test(q);
-  if (!price) return null;
-  // Only exact, narrow product-name + price requests are eligible for automatic reply.
-  const matches = products.filter(p => [p.title_ar,p.title_en,p.title_tr,p.slug].filter(Boolean).some(n => {
-    const name = normalize(n);
-    if (!name || !q.includes(name)) return false;
-    const rest = q.replace(name,'').trim();
-    return /^(سعر|السعر|بكام|بكم|كم سعر|كم السعر|price|how much|fiyat|ne kadar)( من فضلك| لو سمحت)?$/.test(rest);
-  }));
-  if (matches.length !== 1) return null;
-  const p = matches[0], variants = p.product_variants.filter(v => v.active && v.stock_quantity > 0);
-  if (!variants.length) return null;
-  const prices = [...new Set(variants.map(v=>Number(v.price)))];
-  if (prices.length !== 1 || !Number.isFinite(prices[0])) return null;
-  const title = p['title_'+locale as 'title_ar'|'title_en'|'title_tr'];
-  const link = site+'/'+locale+'/products/'+encodeURIComponent(p.slug);
-  return rule(ar ? `سعر ${title} حاليًا ${prices[0]} ليرة تركية. تقدر تشوف التفاصيل والمقاسات هنا: ${link}` : tr ? `${title} fiyatı: ${prices[0]} TL. ${link}` : `${title} is currently ${prices[0]} TRY. Details and sizes: ${link}`);
+export type Faq={question:string;aliases:string[];answer:string};
+export type Draft={text:string;source:'rule'|'ai'|'review';autoSafe:boolean};
+const site='https://www.duthur.co';
+const normalize=(s:string)=>s.toLowerCase().normalize('NFKC').replace(/[٠-٩۰-۹]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.includes(c)?'٠١٢٣٤٥٦٧٨٩'.indexOf(c):'۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[\u064b-\u065f\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/[^\p{L}\p{N}\s]/gu,' ').replace(/\s+/g,' ').trim();
+export function needsHuman(message:string){
+  const q=normalize(message);
+  return /تعاون|شراكة|تسويق|اعلان|مؤثر|جملة|شكوى|شكوي|استرجاع|استرداد|استبدال|ارجاع|تبديل|وصلني|طلبية|حجز|احجز|عايز اطلب|بدي اطلب|تاكيد طلب|حولت|دفعت|تحويل بنكي|رقم طلب|partnership|collab|wholesale|refund|complaint|return|exchange|order number|paid|iş birliği|işbirliği|iade|şikayet|toptan/.test(q);
+}
+export function manualOnlyFaq(f:Faq){return /يدوي فقط|تعاون|collaboration|partnership/i.test(f.question)||needsHuman(f.question);}
+const names:Record<string,string[]>={
+  'duthur-bila-aqarib-oversize-tshirt':['بلا عقارب','بلاعقارب','bila aqarib'],
+  'duthur-min-huna-alasl-oversize-tshirt':['من هنا الاصل','من هنا اصل','min huna al asl','min huna alasl'],
+  'duthur-walilhurriya-alhamra-bab-oversize-tshirt':['وللحرية الحمراء باب','للحرية الحمراء باب','على الحرية الحمراء باب','الحرية الحمراء','walilhurriya alhamra bab'],
+};
+const shortTitle=(p:CatalogProduct,locale:'ar'|'en'|'tr')=>locale==='ar'?p.title_ar.split('—')[0].trim():p[('title_'+locale) as 'title_ar'|'title_en'|'title_tr'];
+function priceLabel(p:CatalogProduct,locale:'ar'|'en'|'tr'){
+  const v=p.product_variants.filter(v=>v.active&&v.stock_quantity>0);
+  if(!v.length)return null;
+  const prices=[...new Set(v.map(x=>Number(x.price)))];
+  if(prices.some(x=>!Number.isFinite(x)||x<0))return null;
+  if(prices.length!==1)return locale==='ar'?`${Math.min(...prices)}–${Math.max(...prices)}₺`:`${Math.min(...prices)}–${Math.max(...prices)} TL`;
+  const price=prices[0],old=[...new Set(v.map(x=>Number(x.compare_at_price??p.compare_at_price??0)))];
+  if(old.length===1&&Number.isFinite(old[0])&&old[0]>price){
+    const discount=Math.round((old[0]-price)/old[0]*100);
+    return locale==='ar'?`${price}₺ بدل ${old[0]}₺ (خصم ${discount}%)`:`${price} TL / ${old[0]} TL (-${discount}%)`;
+  }
+  return `${price}₺`;
+}
+// Same height/weight range and nearest-midpoint model as the storefront SizeFinder.
+export function estimateSize(height:number,weight:number){
+  if(height<158||height>198||weight<48||weight>120)return null;
+  const sizes=['S','M','L','XL','XXL'];
+  const nearest=(v:number,centers:number[])=>centers.reduce((best,x,i)=>Math.abs(v-x)<Math.abs(v-centers[best])?i:best,0);
+  return sizes[Math.max(nearest(height,[165,173,180,185,190]),nearest(weight,[56.5,67.5,80,93.5,109]))];
+}
+function measurements(q:string){
+  const h=q.match(/(?:الطول|طول|طولي|طوال|height|boy)\s*(\d{3})\b/)||q.match(/\b(\d{3})\s*(?:cm|سم|سنتيمتر)\b/);
+  const w=q.match(/(?:الوزن|وزن|وزني|وازن|weight|kilo)\s*(\d{2,3})\b/)||q.match(/\b(\d{2,3})\s*(?:kg|كغ|كجم|كيلو|ك)\b/);
+  if(h&&w)return {height:Number(h[1]),weight:Number(w[1])};
+  return null;
+}
+export function localeFor(message:string):'ar'|'en'|'tr'{
+  return /[\u0600-\u06ff]/.test(message)?'ar':/\b(merhaba|selam|site|fiyat|ne kadar|web sitesi|kargo|beden|boy|kilo|ödeme)\b/i.test(message)?'tr':'en';
+}
+export function ruleReply(message:string,products:CatalogProduct[],faq:Faq[]=[]):Draft|null{
+  if(needsHuman(message))return null;
+  const raw=normalize(message),locale=localeFor(message),ar=locale==='ar',tr=locale==='tr';
+  const rule=(text:string):Draft=>({text,source:'rule',autoSafe:true});
+  const q=raw.replace(/^(السلام عليكم ورحمة الله وبركاته|السلام عليكم|سلام عليكم|مرحبا|اهلا|هلا|merhaba|selam|hello|hi)\s+/,'');
+  if(/^(السلام عليكم|سلام عليكم|السلام عليكم ورحمة الله وبركاته|مرحبا|اهلا|هلا|hello|hi|hey|merhaba|selam)$/.test(raw))return rule(ar?'وعليكم السلام، هلا فيك 🤍 أنا المساعد الآلي لدُثُر، كيف أقدر أساعدك؟':tr?'Merhaba! DUTHUR otomatik asistanıyım. Nasıl yardımcı olabilirim?':'Hi! I’m DUTHUR’s automated assistant. How can I help?');
+  if(/^(لينك|لينك الموقع|رابط الموقع|الموقع|website|website link|site|web sitesi)$/.test(q))return rule(ar?'تقدر تشوف كل التصميمات على موقعنا: '+site+'/ar/products':tr?'Tüm tasarımlar: '+site+'/tr/products':'Explore our designs: '+site+'/en/products');
+  const matched=faq.filter(f=>!manualOnlyFaq(f)&&[f.question,...f.aliases].some(v=>normalize(v)===q));
+  if(matched.length===1&&matched[0].answer.trim())return rule(matched[0].answer.trim());
+  if(matched.length>1)return null;
+  const m=measurements(q);
+  // Measurements are only auto-answered for a standalone size inquiry, not arbitrary order text.
+  if(m&&/^(?:(?:الطول|طول|طولي|طوال|height|boy|الوزن|وزن|وزني|وازن|weight|kilo|cm|kg|سم|سنتيمتر|كغ|كجم|كيلو|ك)\s*|\d+\s*|و\s*)+$/.test(q)){
+    const size=estimateSize(m.height,m.weight);
+    if(!ar)return null;
+    if(!size)return rule('هلا فيك 🤍 القياسات دي خارج نطاق التقدير الموثوق عندنا، الأفضل نراجع معك جدول المقاسات قبل الطلب.');
+    const available=products.filter(p=>p.product_variants.some(v=>v.active&&v.stock_quantity>0&&Object.values(v.option_values).some(x=>x.toUpperCase()===size)));
+    if(!available.length)return rule(`المقاس الأقرب لك غالبًا ${size} حسب التقدير، لكنه غير متوفر حاليًا. نقدر نراجع معك جدول المقاسات لو تحب.`);
+    return rule(`حسب طولك ووزنك، المقاس الأقرب لك غالبًا ${size} (تقديري حسب القصّة). متوفر حاليًا في: ${available.map(p=>shortTitle(p,'ar')).join('، ')}. تحب التيشيرت واسع أكثر ولا أقرب للمقاس العادي؟`);
+  }
+  const priceWords='(?:سعر|السعر|بكام|بكم|كم سعر|كم السعر|الاسعار|اسعار|الاسعار كام|الاسعار كم|كم الاسعار|سعر التيشيرت|سعره|كم سعر التيشيرت|ما هو سعر التيشيرت|price|how much|fiyat|ne kadar)';
+  const pricePattern=new RegExp('^'+priceWords+'(?: من فضلك| لو سمحت| كام| كم)?$');
+  const selections=products.filter(p=>[...(names[p.slug]||[]),p.title_ar,p.title_en,p.title_tr,p.slug].filter(Boolean).some(n=>{const name=normalize(n);return name&&q.includes(name)&&pricePattern.test(q.replace(name,'').trim());}));
+  const generic=pricePattern.test(q);
+  if(!generic&&selections.length!==1)return null;
+  const chosen=generic?products:selections;
+  const priced=chosen.map(p=>({p,label:priceLabel(p,locale)})).filter(x=>x.label);
+  if(!priced.length)return null;
+  // For a single item with varying prices ask staff rather than pretending a fixed quote.
+  if(!generic&&new Set(chosen[0].product_variants.filter(v=>v.active&&v.stock_quantity>0).map(v=>Number(v.price))).size!==1)return null;
+  const rows=priced.map(({p,label})=>shortTitle(p,locale)+' — '+label).join('\n');
+  if(ar)return rule(`هلا فيك 🤍\n${rows}\n\nالخامة قطن تقيل، والتطريز من الأمام والخلف، والقصّة Oversized.\nلو تحب نساعدك تختار المقاس، ابعتلنا طولك ووزنك.\n${site}/ar/products`);
+  if(tr)return rule(`${rows}\nBeden seçimi için boy ve kilonuzu yazabilirsiniz. ${site}/tr/products`);
+  return rule(`${rows}\nSend your height and weight if you need help with sizing. ${site}/en/products`);
 }
