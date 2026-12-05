@@ -1,6 +1,8 @@
 import 'server-only';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { serviceClient } from './server';
+import { ruleReply } from './rules';
+import { getCatalog } from './agent';
 
 export function verifySignature(body: string, signature: string | null, secret: string) {
   const expected = Buffer.from('sha256='+createHmac('sha256',secret).update(body).digest('hex'));
@@ -8,17 +10,24 @@ export function verifySignature(body: string, signature: string | null, secret: 
   return actual.length===expected.length && timingSafeEqual(actual,expected);
 }
 
-export async function sendReply(id: string, text: string) {
+export async function sendReply(id: string, text: string, automatic=false) {
   const db = serviceClient();
   const version=process.env.INSTAGRAM_GRAPH_VERSION, account=process.env.INSTAGRAM_ACCOUNT_ID, token=process.env.INSTAGRAM_ACCESS_TOKEN;
   if (!version || !/^v\d+\.\d+$/.test(version) || !account || !/^\d+$/.test(account) || !token) throw new Error('Instagram credentials not configured');
+  const {data:target,error:targetError}=await db.from('assistant_messages').select('sender_id,received_at').eq('id',id).maybeSingle();
+  if(targetError||!target)throw new Error('Conversation not found');
+  const {data:latest,error:latestError}=await db.from('assistant_messages').select('id,status').eq('sender_id',target.sender_id).order('received_at',{ascending:false}).order('created_at',{ascending:false}).limit(1).maybeSingle();
+  if(latestError||latest?.id!==id)throw new Error('A newer message arrived. Refresh the conversation before replying.');
+  if(automatic&&latest.status!=='pending')throw new Error('Conversation requires manual review');
   const cutoff = new Date(Date.now()-24*60*60*1000).toISOString();
-  const {data:message,error}=await db.from('assistant_messages').update({status:'sending',reply:text}).eq('id',id).in('status',['pending','review']).gt('received_at',cutoff).select('id,sender_id').maybeSingle();
+  const {data:message,error}=await db.from('assistant_messages').update({status:'sending',reply:text}).eq('id',id).in('status',automatic?['pending']:['pending','review']).gt('received_at',cutoff).select('id,sender_id').maybeSingle();
   if(error||!message) throw new Error('Message already handled or outside the 24-hour window');
   // Do not retry ambiguous sends automatically; the operator must check Instagram.
   try {
     const response = await fetch(`https://graph.facebook.com/${version}/${account}/messages`,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({recipient:{id:message.sender_id},message:{text}}),signal:AbortSignal.timeout(10000)});
     if(!response.ok) throw new Error('Instagram rejected or did not confirm the send');
+    const receipt=await response.json();
+    if(typeof receipt.message_id!=='string'||!receipt.message_id)throw new Error('Instagram did not return a message receipt');
     const {error:saveError}=await db.from('assistant_messages').update({status:'sent',replied_at:new Date().toISOString()}).eq('id',id);
     if(saveError) throw new Error('Send status could not be saved');
   }catch{
@@ -30,29 +39,33 @@ export async function sendReply(id: string, text: string) {
 type GraphMessage = {id?: string; created_time?: string; from?: {id?: string}; to?: {data?: {id?: string}[]}; message?: string};
 
 // Fallback for an administrator when webhook delivery is unavailable.
-// Only the latest unanswered message in each of the ten most recent conversations is imported.
+// Import the open inbound sequence (up to ten messages each) without sending replies.
 export async function syncInstagramInbox() {
   const db=serviceClient();
   const version=process.env.INSTAGRAM_GRAPH_VERSION, account=process.env.INSTAGRAM_ACCOUNT_ID, token=process.env.INSTAGRAM_ACCESS_TOKEN;
   if(!version || !/^v\d+\.\d+$/.test(version) || !account || !/^\d+$/.test(account) || !token) throw new Error('Instagram credentials not configured');
-  const {data:settings,error:settingsError}=await db.from('assistant_settings').select('auto_rules,auto_ai_faq').eq('id',true).single();
+  const {data:settings,error:settingsError}=await db.from('assistant_settings').select('auto_rules,auto_ai_faq,faq').eq('id',true).single();
   if(settingsError||!settings)throw new Error('Assistant settings could not be loaded');
   if(settings.auto_rules||settings.auto_ai_faq)throw new Error('Turn off automatic replies before importing messages manually.');
   const url=new URL(`https://graph.facebook.com/${version}/${account}/conversations`);
   url.searchParams.set('platform','instagram');
   url.searchParams.set('limit','10');
-  url.searchParams.set('fields','id,updated_time,messages.limit(1){id,created_time,from,to,message}');
+  url.searchParams.set('fields','id,updated_time,messages.limit(10){id,created_time,from,to,message}');
   const res=await fetch(url,{headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(10000)});
   if(!res.ok)throw new Error('Instagram could not return conversations. Check permissions and token.');
   const payload=await res.json() as {data?:{messages?:{data?:GraphMessage[]}}[]};
   if(!Array.isArray(payload.data))throw new Error('Unexpected response from Instagram');
+  const catalog=await getCatalog(db);
   const now=Date.now();
   const rows=payload.data.slice(0,10).flatMap(conversation=>{
-    const m=conversation.messages?.data?.[0];
-    const time=Date.parse(m?.created_time||'');
-    const sender=m?.from?.id;
-    if(!m?.id||!sender||sender===account||!/^\d+$/.test(sender)||!m.to?.data?.some(r=>r.id===account)||!Number.isFinite(time)||time<now-24*60*60*1000||time>now+60000)return [];
-    return [{external_id:m.id,sender_id:sender,received_at:new Date(time).toISOString(),body:typeof m.message==='string'?m.message.slice(0,2000):'[Media or unsupported message]'}];
+    const open:GraphMessage[]=[];
+    for(const m of (conversation.messages?.data||[]).slice(0,10)){
+      if(m.from?.id===account)break;
+      const time=Date.parse(m.created_time||'');
+      if(!m.id||!m.from?.id||!/^\d+$/.test(m.from.id)||!m.to?.data?.some(r=>r.id===account)||!Number.isFinite(time)||time<now-24*60*60*1000||time>now+60000)continue;
+      open.push(m);
+    }
+    return open.map(m=>({external_id:m.id!,sender_id:m.from!.id!,received_at:new Date(m.created_time!).toISOString(),body:typeof m.message==='string'?m.message.slice(0,2000):'[Media or unsupported message]',status:open.length===1&&typeof m.message==='string'&&ruleReply(m.message,catalog,settings.faq||[])?'pending':'review'}));
   });
   if(!rows.length)return {imported:0,checked:payload.data.length};
   const {data,error}=await db.from('assistant_messages').upsert(rows,{onConflict:'external_id',ignoreDuplicates:true}).select('id');
