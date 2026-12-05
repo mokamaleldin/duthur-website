@@ -14,3 +14,5 @@ Default: all automation and paid AI disabled; basic rules are free and can be te
 9. Before enabling AI on real customer messages, verify privacy disclosures and minimize/avoid personal data in conversations. Set API project budgets and alerts. No order, payment or reservation is confirmed by the assistant; direct customers to the existing checkout.
 
 Future: authenticated order lookup, verified reservation/order workflow, full conversation grouping, automated AI replies after evaluation, analytics and retention policy.
+
+Approved FAQs can be edited on the assistant page (up to 30 entries, each with alternate phrasings). Exact matching is free. Optional AI FAQ matching selects only an existing approved answer and participates in the same $5 monthly reserve gate; unknown/free-form requests remain for review. Both sending settings are disabled initially. An incoming message is persisted before automatic processing, so a failed background send remains in the inbox.

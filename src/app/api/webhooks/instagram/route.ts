@@ -1,9 +1,11 @@
+import { after } from 'next/server';
 import { verifySignature, sendReply } from '@/lib/assistant/instagram';
 import { serviceClient } from '@/lib/assistant/server';
-import { getCatalog } from '@/lib/assistant/agent';
+import { getCatalog, matchApprovedFaq } from '@/lib/assistant/agent';
 import { ruleReply } from '@/lib/assistant/rules';
 
 export const runtime = 'nodejs';
+export const maxDuration = 30;
 export async function GET(request:Request) {
   const p=new URL(request.url).searchParams, token=process.env.INSTAGRAM_VERIFY_TOKEN;
   if(token && p.get('hub.mode')==='subscribe' && p.get('hub.verify_token')===token) return new Response(p.get('hub.challenge')||'');
@@ -31,10 +33,16 @@ export async function POST(request:Request) {
         if(error) throw error;
         if(!data || typeof event.message.text!=='string') continue;
         // Default is off. Only narrow deterministic rules may send automatically.
-        const {data:settings}=await db.from('assistant_settings').select('auto_rules').eq('id',true).single();
-        if(settings?.auto_rules){
-          try {const draft=ruleReply(body,await getCatalog(db));if(draft?.autoSafe) await sendReply(data.id,draft.text);}catch{/* message retained for admin review */}
+        after(async()=>{
+        const {data:settings}=await db.from('assistant_settings').select('auto_rules,auto_ai_faq,faq').eq('id',true).single();
+        if(settings?.auto_rules||settings?.auto_ai_faq){
+          try {
+            const draft=ruleReply(body,await getCatalog(db),settings.faq || []);
+            if(draft?.autoSafe && settings.auto_rules) await sendReply(data.id,draft.text);
+            else if(!draft && settings.auto_ai_faq){const approved=await matchApprovedFaq(body,settings.faq||[]); if(approved?.autoSafe) await sendReply(data.id,approved.text);}
+          }catch{/* message retained for admin review */}
         }
+        });
       }
     }
     return new Response('OK');
