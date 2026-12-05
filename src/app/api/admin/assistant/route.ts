@@ -3,8 +3,9 @@ import { adminClient, instagramConfigured, serviceClient } from '@/lib/assistant
 import { draftReply } from '@/lib/assistant/agent';
 import { sendReply, syncInstagramInbox, readInstagramReplyExamples } from '@/lib/assistant/instagram';
 export const runtime='nodejs';
+export const maxDuration=30;
 const schema=z.discriminatedUnion('action',[
-  z.object({action:z.literal('sync')}),
+  z.object({action:z.literal('sync'),freshSince:z.number().int().nonnegative().optional()}),
   z.object({action:z.literal('examples')}),
   z.object({action:z.literal('handoff'),id:z.string().uuid(),review:z.boolean()}),
   z.object({action:z.literal('test'),message:z.string().trim().min(1).max(2000)}),
@@ -43,7 +44,7 @@ export async function POST(request:Request){
       return Response.json({ok:true});
     }
     if(data.action==='examples')return Response.json({examples:await readInstagramReplyExamples()});
-    if(data.action==='sync')return Response.json(await syncInstagramInbox());
+    if(data.action==='sync')return Response.json(await syncInstagramInbox(data.freshSince));
     if(data.action==='test')return Response.json(await draftReply(db,data.message));
     if(data.action==='send'){await sendReply(data.id,data.text);return Response.json({ok:true});}
     const {data:message,error}=await db.from('assistant_messages').select('*').eq('id',data.id).single();
