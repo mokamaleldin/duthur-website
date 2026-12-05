@@ -9,12 +9,12 @@ export function AssistantClient(){
   const [data,setData]=useState<Data|null>(null),[settings,setSettings]=useState<Settings|null>(null);
   const [selected,setSelected]=useState<string|null>(null),[reply,setReply]=useState(''),[question,setQuestion]=useState(''),[test,setTest]=useState<{text:string;source:string}|null>(null);
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[filter,setFilter]=useState('pending');
-  async function refresh(){
+  async function refresh(preserveSettings=false){
     const res=await fetch(api,{cache:'no-store'}),body=await res.json();
     if(!res.ok)throw Error(body.error||'Could not load assistant');
-    setData(body);setSettings({...body.settings,faq:body.settings.faq||[]});
+    setData(body);if(!preserveSettings)setSettings({...body.settings,faq:body.settings.faq||[]});
   }
-  useEffect(()=>{refresh().catch(e=>setNotice(e.message));},[]);
+  useEffect(()=>{refresh().catch(e=>setNotice(e.message));const timer=setInterval(()=>{if(document.visibilityState==='visible')refresh(true).catch(()=>{});},10000);return()=>clearInterval(timer);},[]);
   async function run(action:Record<string,unknown>,done?:(value:any)=>void,reload=false){
     setBusy(true);setNotice('');
     try{const res=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(action)}),body=await res.json();if(!res.ok)throw Error(body.error||'Request failed');done?.(body);if(reload)await refresh();}
@@ -36,7 +36,7 @@ export function AssistantClient(){
     </div>
     <section className="admin-card">
       <h2>Instagram inbox</h2>
-      <p className="assistant-muted">Latest 100 incoming messages. AI drafts require review; approved FAQs and simple rules can reply automatically.</p>
+      <p className="assistant-muted">Latest 100 incoming messages. Refreshes automatically every 10 seconds while open. AI drafts require review; approved FAQs and simple rules can reply automatically.</p>
       <div className="assistant-inbox">
         <div className="assistant-list">
           <select aria-label="Filter messages" value={filter} onChange={e=>setFilter(e.target.value)}><option value="pending">Needs reply</option><option value="all">All messages</option><option value="sent">Sent</option><option value="uncertain">Verify delivery</option></select>
