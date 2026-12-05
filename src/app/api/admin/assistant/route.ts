@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import { adminClient, instagramConfigured } from '@/lib/assistant/server';
 import { draftReply } from '@/lib/assistant/agent';
-import { sendReply, syncInstagramInbox } from '@/lib/assistant/instagram';
+import { sendReply, syncInstagramInbox, readInstagramReplyExamples } from '@/lib/assistant/instagram';
 export const runtime='nodejs';
 const schema=z.discriminatedUnion('action',[
   z.object({action:z.literal('sync')}),
+  z.object({action:z.literal('examples')}),
   z.object({action:z.literal('test'),message:z.string().trim().min(1).max(2000)}),
   z.object({action:z.literal('draft'),id:z.string().uuid()}),
   z.object({action:z.literal('send'),id:z.string().uuid(),text:z.string().trim().min(1).max(1500)}),
@@ -30,6 +31,7 @@ export async function POST(request:Request){
       const {error}=await db.from('assistant_settings').update({knowledge:data.knowledge,faq:data.faq,auto_rules:data.auto_rules,ai_enabled:data.ai_enabled,auto_ai_faq:data.auto_ai_faq}).eq('id',true);
       if(error)throw Error('Settings could not be saved');return Response.json({ok:true});
     }
+    if(data.action==='examples')return Response.json({examples:await readInstagramReplyExamples()});
     if(data.action==='sync')return Response.json(await syncInstagramInbox());
     if(data.action==='test')return Response.json(await draftReply(db,data.message));
     if(data.action==='send'){await sendReply(data.id,data.text);return Response.json({ok:true});}
