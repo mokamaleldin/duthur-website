@@ -17,7 +17,7 @@ export async function sendReply(id: string, text: string) {
   if(error||!message) throw new Error('Message already handled or outside the 24-hour window');
   // Do not retry ambiguous sends automatically; the operator must check Instagram.
   try {
-    const response = await fetch(`https://graph.instagram.com/${version}/${account}/messages`,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({recipient:{id:message.sender_id},message:{text}}),signal:AbortSignal.timeout(10000)});
+    const response = await fetch(`https://graph.facebook.com/${version}/${account}/messages`,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({recipient:{id:message.sender_id},message:{text}}),signal:AbortSignal.timeout(10000)});
     if(!response.ok) throw new Error('Instagram rejected or did not confirm the send');
     const {error:saveError}=await db.from('assistant_messages').update({status:'sent',replied_at:new Date().toISOString()}).eq('id',id);
     if(saveError) throw new Error('Send status could not be saved');
