@@ -26,3 +26,36 @@ export async function sendReply(id: string, text: string) {
     throw new Error('Delivery not confirmed. Check Instagram before sending again.');
   }
 }
+
+type GraphMessage = {id?: string; created_time?: string; from?: {id?: string}; to?: {data?: {id?: string}[]}; message?: string};
+
+// Fallback for an administrator when webhook delivery is unavailable.
+// Only the latest unanswered message in each of the ten most recent conversations is imported.
+export async function syncInstagramInbox() {
+  const db=serviceClient();
+  const version=process.env.INSTAGRAM_GRAPH_VERSION, account=process.env.INSTAGRAM_ACCOUNT_ID, token=process.env.INSTAGRAM_ACCESS_TOKEN;
+  if(!version || !/^v\d+\.\d+$/.test(version) || !account || !/^\d+$/.test(account) || !token) throw new Error('Instagram credentials not configured');
+  const {data:settings,error:settingsError}=await db.from('assistant_settings').select('auto_rules,auto_ai_faq').eq('id',true).single();
+  if(settingsError||!settings)throw new Error('Assistant settings could not be loaded');
+  if(settings.auto_rules||settings.auto_ai_faq)throw new Error('Turn off automatic replies before importing messages manually.');
+  const url=new URL(`https://graph.facebook.com/${version}/${account}/conversations`);
+  url.searchParams.set('platform','instagram');
+  url.searchParams.set('limit','10');
+  url.searchParams.set('fields','id,updated_time,messages.limit(1){id,created_time,from,to,message}');
+  const res=await fetch(url,{headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(10000)});
+  if(!res.ok)throw new Error('Instagram could not return conversations. Check permissions and token.');
+  const payload=await res.json() as {data?:{messages?:{data?:GraphMessage[]}}[]};
+  if(!Array.isArray(payload.data))throw new Error('Unexpected response from Instagram');
+  const now=Date.now();
+  const rows=payload.data.slice(0,10).flatMap(conversation=>{
+    const m=conversation.messages?.data?.[0];
+    const time=Date.parse(m?.created_time||'');
+    const sender=m?.from?.id;
+    if(!m?.id||!sender||sender===account||!/^\d+$/.test(sender)||!m.to?.data?.some(r=>r.id===account)||!Number.isFinite(time)||time<now-24*60*60*1000||time>now+60000)return [];
+    return [{external_id:m.id,sender_id:sender,received_at:new Date(time).toISOString(),body:typeof m.message==='string'?m.message.slice(0,2000):'[Media or unsupported message]'}];
+  });
+  if(!rows.length)return {imported:0,checked:payload.data.length};
+  const {data,error}=await db.from('assistant_messages').upsert(rows,{onConflict:'external_id',ignoreDuplicates:true}).select('id');
+  if(error)throw new Error('Could not save messages to the inbox.');
+  return {imported:data?.length||0,checked:payload.data.length};
+}
