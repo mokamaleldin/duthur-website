@@ -101,7 +101,7 @@ export function ruleReply(message:string,products:CatalogProduct[],faq:Faq[]=[])
   if(!priced.length)return null;
   // For a single item with varying prices ask staff rather than pretending a fixed quote.
   if(!generic&&new Set(chosen[0].product_variants.filter(v=>v.active&&v.stock_quantity>0).map(v=>Number(v.price))).size!==1)return null;
-  const rows=priced.map(({p,label})=>shortTitle(p,locale)+' — '+label).join('\n');
+  const rows=priced.map(({p,label})=>(priced.length>1?'• ':'')+shortTitle(p,locale)+' — '+label).join('\n');
   if(ar)return rule(`${rows}\n\nالخامة قطن تقيل، والتطريز من الأمام والخلف، والقصّة Oversized.\nتقدر تشوف التصاميم والمقاسات هنا: ${site}/ar/products`);
   if(tr)return rule(`${rows}\nBeden seçimi için boy ve kilonuzu yazabilirsiniz. ${site}/tr/products`);
   return rule(`${rows}\nSend your height and weight if you need help with sizing. ${site}/en/products`);
@@ -122,8 +122,10 @@ export function groupRuleReply(messages:string[],products:CatalogProduct[],faq:F
   const hasShipping=parts.some(shippingQuestion);
   if(parts.length&&(hasCatalog||hasShipping)&&parts.every(m=>catalogQuestion(m)||pricesQuestion(m)||shippingQuestion(m)||(hasShipping&&istanbul(m)))){
     const answers:string[]=[];
-    if(hasCatalog){const p=ruleReply('السعر',products,faq);if(!p)return null;answers.push('متوفر عندنا حاليًا التصاميم التالية:\n'+p.text);}
+    let productLink='';
+    if(hasCatalog){const p=ruleReply('السعر',products,faq);if(!p)return null;const linkStart=p.text.indexOf('\nتقدر تشوف');productLink=linkStart>=0?p.text.slice(linkStart).trim():'';answers.push('متوفر عندنا حاليًا التصاميم التالية:\n\n'+(linkStart>=0?p.text.slice(0,linkStart):p.text));}
     if(hasShipping){const local=parts.some(m=>m.includes('اسطنبول'));const approved=faq.find(f=>f.question===(local?'الشحن داخل إسطنبول':'الشحن داخل تركيا'));if(!approved)return null;answers.push(cleanReply(approved.answer));}
+    if(productLink)answers.push(productLink);
     return {text:(messages.some(m=>/سلام عليكم/.test(normalize(m)))?'وعليكم السلام ورحمة الله وبركاته.\n\n':'')+answers.join('\n\n'),source:'rule',autoSafe:true};
   }
   // Height and weight often arrive as two consecutive DMs.
@@ -138,4 +140,25 @@ export function groupRuleReply(messages:string[],products:CatalogProduct[],faq:F
   const replies=[...new Set(selected.map(e=>substantive.length?cleanReply(e.reply!.text):e.reply!.text))];
   if(replies.length>3)return null;
   return {text:replies.join('\n\n').slice(0,1500),source:'rule',autoSafe:true};
+}
+
+// Instagram receives plain text. Preserve all facts and separate readable topics,
+// even if the model returns one long paragraph. Safe to call more than once.
+export function formatCustomerReply(value:string):string {
+  let text=value.replace(/\r\n?/g,'\n').replace(/\\n/g,'\n').replace(/[ \t]+$/gm,'').trim();
+  // Separate a greeting from the answer, without adding a greeting.
+  text=text.replace(/^(وعليكم السلام ورحمة الله وبركاته|وعليكم السلام ورحمة الله|وعليكم السلام)(?:[،.!؟][ \t]+|[ \t]+(?!ورحمة|رحمة|وبركاته|بركاته))(?=\S)/u,'$1.\n\n');
+  // Quoted product/price lists commonly produced by the model.
+  const money=String.raw`(?:[0-9٠-٩۰-۹]+(?:[.,][0-9٠-٩۰-۹]+)?\s*(?:₺|TL\b|TRY\b|ليرة(?: تركية)?|ليره))`;
+  const item=new RegExp(String.raw`(?:و\s*)?[«“"]([^»”"\n]{1,95})[»”"]\s*(?:(?:بـ?|السعر|سعره)\s*|[—–:-]\s*)?(`+money+String.raw`)`,'gu');
+  if([...text.matchAll(item)].length>=2){
+    text=text.replace(new RegExp(String.raw`[ \t]*(?:[،,]\s*)?(`+item.source+String.raw`)`,'gu'),(_all,_full,name,price)=>'\n• '+name+' — '+price);
+  }
+  // Separate topic sentences; do not split inside URLs, decimals or names.
+  text=text.replace(/([.!؟])[\t ]+(?=(?:الشحن|التوصيل|بالنسبة للشحن|بالنسبة للتوصيل|الخامة|التطريز|طريقة الطلب|الدفع|للطلب|للغسيل|تقدر تشوف|يمكنك الاطلاع|لو تحب|إذا حابب)(?:\s|$))/gu,'$1\n\n');
+  // Split shipping destinations when the previous phrase ends in a price.
+  text=text.replace(new RegExp('('+money+')\\s*[،,]\\s*(?:و\\s*)?(?=(?:إلى|الى|لباقي|خارج|داخل|باقي|لكل|في باقي)\\s)','gu'),'$1\n');
+  // Links should be on their own lines (not wrapped in Markdown).
+  text=text.replace(/[ \t]+(?=https?:\/\/)/gu,'\n');
+  return text.replace(/:\n(?=• )/g,':\n\n').replace(/[ \t]*\n[ \t]*/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
 }
