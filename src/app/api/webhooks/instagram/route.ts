@@ -39,6 +39,8 @@ export async function POST(request:Request) {
       }
     }
     if(senders.size)after(async()=>{
+      // Wait for short consecutive DMs; the scheduled sync recovers anything still pending.
+      await new Promise(resolve=>setTimeout(resolve,8000));
       const {data:settings}=await db.from('assistant_settings').select('auto_rules,auto_ai_faq,faq').eq('id',true).single();
       if(!settings)return;
       let catalog;
@@ -46,7 +48,7 @@ export async function POST(request:Request) {
       for(const sender of senders){
         try{
           const {data:latest}=await db.from('assistant_messages').select('id,received_at').eq('sender_id',sender).order('received_at',{ascending:false}).order('created_at',{ascending:false}).limit(1).maybeSingle();
-          if(latest)await processAutomaticThread(sender,latest.id,catalog,settings,Date.now()-120000);
+          if(latest && Date.now()-Date.parse(latest.received_at)>=7500)await processAutomaticThread(sender,latest.id,catalog,settings,Date.now()-120000);
         }catch{/* retained for staff */}
       }
     });
