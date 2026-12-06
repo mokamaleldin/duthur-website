@@ -11,7 +11,7 @@ const schema=z.discriminatedUnion('action',[
   z.object({action:z.literal('test'),message:z.string().trim().min(1).max(2000)}),
   z.object({action:z.literal('draft'),id:z.string().uuid()}),
   z.object({action:z.literal('send'),id:z.string().uuid(),text:z.string().trim().min(1).max(1500)}),
-  z.object({action:z.literal('settings'),knowledge:z.string().max(4000),faq:z.array(z.object({question:z.string().trim().min(1).max(200),aliases:z.array(z.string().trim().min(1).max(200)).max(10),answer:z.string().trim().min(1).max(1000)})).max(30),auto_rules:z.boolean(),ai_enabled:z.boolean(),auto_ai_faq:z.boolean()}),
+  z.object({action:z.literal('settings'),knowledge:z.string().max(4000),faq:z.array(z.object({question:z.string().trim().min(1).max(200),aliases:z.array(z.string().trim().min(1).max(200)).max(25),answer:z.string().trim().min(1).max(1000)})).max(80),auto_rules:z.boolean(),ai_enabled:z.boolean(),auto_ai_faq:z.boolean()}),
 ]);
 export async function GET(){
   const db=await adminClient();if(!db)return Response.json({error:'Forbidden'},{status:403});
