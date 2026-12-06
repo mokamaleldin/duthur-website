@@ -1,5 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
-import { testAiConnection } from '@/lib/assistant/agent';
+import { testAiConnection, answerConversation, getCatalog } from '@/lib/assistant/agent';
+import { serviceClient } from '@/lib/assistant/server';
+import { groupRuleReply } from '@/lib/assistant/rules';
 import { syncInstagramInbox } from '@/lib/assistant/instagram';
 
 export const runtime = 'nodejs';
@@ -17,6 +19,15 @@ export async function POST(request: Request) {
   if (!body || typeof body !== 'object') return Response.json({ error: 'Invalid request' }, { status: 400 });
   try {
     if (body.checkAi === true) return Response.json({ ok: await testAiConnection() });
+    // Authenticated synthetic regression test, no customer data and no Instagram send.
+    if(body.checkConversation===true){
+      const db=serviceClient();const catalog=await getCatalog(db);
+      const {data:settings,error}=await db.from('assistant_settings').select('faq').eq('id',true).single();
+      if(error||!settings)throw new Error('Assistant settings could not be loaded');
+      const rule=groupRuleReply(['إسلام عليكم','ايه التشرتات اللي عندكم','و أسعارهما','و في توصيل لتركيا','إسطنبول'],catalog,settings.faq);
+      const ai=await answerConversation(db,'لو بحب التيشيرتات اللي فيها فكرة وعايز اعرف الفرق بين التصميمات، ترشحولي ايه؟ واغسلها ازاي؟',catalog,settings.faq);
+      return Response.json({ok:!!rule&&!!ai,rule:rule?.text||null,ai:ai?.text||null});
+    }
     const result = await syncInstagramInbox(body.checkOnly === true ? undefined : Date.now() - 120_000);
     console.info('Instagram scheduled sync completed', result);
     return Response.json({ ok: true, ...result });
