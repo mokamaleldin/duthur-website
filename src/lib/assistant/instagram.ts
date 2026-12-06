@@ -1,8 +1,8 @@
 import 'server-only';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { serviceClient } from './server';
-import { groupRuleReply } from './rules';
-import { getCatalog } from './agent';
+import { groupRuleReply, needsHuman, privateOrUnsupported, handoffReply, type CatalogProduct, type Faq } from './rules';
+import { getCatalog, matchApprovedFaq } from './agent';
 
 export function verifySignature(body: string, signature: string | null, secret: string) {
   const expected = Buffer.from('sha256='+createHmac('sha256',secret).update(body).digest('hex'));
@@ -10,17 +10,17 @@ export function verifySignature(body: string, signature: string | null, secret: 
   return actual.length===expected.length && timingSafeEqual(actual,expected);
 }
 
-export async function sendReply(id: string, text: string, automatic=false) {
+export async function sendReply(id: string, text: string, automatic=false, handoff=false) {
   const db = serviceClient();
   const version=process.env.INSTAGRAM_GRAPH_VERSION, account=process.env.INSTAGRAM_ACCOUNT_ID, token=process.env.INSTAGRAM_ACCESS_TOKEN;
   if (!version || !/^v\d+\.\d+$/.test(version) || !account || !/^\d+$/.test(account) || !token) throw new Error('Instagram credentials not configured');
   const {data:target,error:targetError}=await db.from('assistant_messages').select('sender_id,received_at').eq('id',id).maybeSingle();
   if(targetError||!target)throw new Error('Conversation not found');
-  const {data:latest,error:latestError}=await db.from('assistant_messages').select('id,status,followup_replies').eq('sender_id',target.sender_id).order('received_at',{ascending:false}).order('created_at',{ascending:false}).limit(1).maybeSingle();
+  const {data:latest,error:latestError}=await db.from('assistant_messages').select('id,status,followup_replies,replied_at').eq('sender_id',target.sender_id).order('received_at',{ascending:false}).order('created_at',{ascending:false}).limit(1).maybeSingle();
   if(latestError||latest?.id!==id)throw new Error('A newer message arrived. Refresh the conversation before replying.');
   if(automatic&&latest.status!=='pending')throw new Error('Conversation requires manual review');
   const cutoff = new Date(Date.now()-24*60*60*1000).toISOString();
-  const followup=latest.status==='sent';
+  const followup=latest.status==='sent'||Boolean(latest.replied_at);
   if(!['pending','review','sent'].includes(latest.status))throw new Error('Check previous delivery in Instagram before sending again.');
   const {data:message,error}=await db.from('assistant_messages').update(followup?{status:'sending'}:{status:'sending',reply:text}).eq('id',id).eq('status',latest.status).gt('received_at',cutoff).select('id,sender_id').maybeSingle();
   if(error||!message) throw new Error('Message already handled or outside the 24-hour window');
@@ -34,12 +34,47 @@ export async function sendReply(id: string, text: string, automatic=false) {
     }
     const receipt=await response.json();
     if(typeof receipt.message_id!=='string'||!receipt.message_id)throw new Error('Instagram did not return a message receipt');
-    const {error:saveError}=await db.from('assistant_messages').update(followup?{status:'sent',followup_replies:[...(Array.isArray(latest.followup_replies)?latest.followup_replies:[]),{text,replied_at:new Date().toISOString()}]}:{status:'sent',replied_at:new Date().toISOString()}).eq('id',id);
+    const {error:saveError}=await db.from('assistant_messages').update(followup?{status:handoff?'review':'sent',followup_replies:[...(Array.isArray(latest.followup_replies)?latest.followup_replies:[]),{text,replied_at:new Date().toISOString()}]}:{status:handoff?'review':'sent',replied_at:new Date().toISOString()}).eq('id',id);
     if(saveError) throw new Error('Send status could not be saved');
   }catch{
     await db.from('assistant_messages').update(followup?{status:'uncertain',followup_replies:[...(Array.isArray(latest.followup_replies)?latest.followup_replies:[]),{text,replied_at:new Date().toISOString(),uncertain:true}]}:{status:'uncertain'}).eq('id',id);
     throw new Error('Delivery not confirmed. Check Instagram before sending again.');
   }
+}
+
+type AutoSettings={auto_rules:boolean;auto_ai_faq:boolean;faq:Faq[]};
+// One safe decision per newly observed conversation turn, shared by both ingestion paths.
+export async function processAutomaticThread(sender:string,id:string,catalog:CatalogProduct[],settings:AutoSettings,cutoff:number){
+  const db=serviceClient();
+  const {data:history,error}=await db.from('assistant_messages').select('id,status,body,received_at,replied_at').eq('sender_id',sender).order('received_at',{ascending:false}).order('created_at',{ascending:false}).limit(20);
+  if(error||history?.[0]?.id!==id||history[0].status!=='pending')return false;
+  const open=[];for(const row of history){if(row.status==='sent')break;open.push(row);}
+  if(open.some(row=>row.status!=='pending'||row.replied_at||Date.parse(row.received_at)<cutoff)){
+    await db.from('assistant_messages').update({status:'review'}).eq('id',id).eq('status','pending');return false;
+  }
+  const bodies=open.map(row=>row.body).reverse();
+  const message=bodies.join('\n');
+  const {data:current}=await db.from('assistant_settings').select('auto_rules,auto_ai_faq').eq('id',true).single();
+  if(!current?.auto_rules&&!current?.auto_ai_faq)return false;
+  if(bodies.some(needsHuman)||bodies.some(privateOrUnsupported)){
+    if(current.auto_rules){
+      // Don't send a reply to unsupported attachment-only messages; route to staff.
+      if(bodies.some(b=>b==='[Media or unsupported message]')){
+        await db.from('assistant_messages').update({status:'review'}).eq('id',id).eq('status','pending');return false;
+      }
+      await sendReply(id,handoffReply(message),true,true);return true;
+    }
+    await db.from('assistant_messages').update({status:'review'}).eq('id',id).eq('status','pending');return false;
+  }
+  const draft=groupRuleReply(bodies,catalog,settings.faq||[]);
+  if(draft?.autoSafe&&current.auto_rules){await sendReply(id,draft.text,true);return true;}
+  if(current.auto_ai_faq&&message.length<=500){
+    const approved=await matchApprovedFaq(message,settings.faq||[],catalog);
+    if(approved?.autoSafe){await sendReply(id,approved.text,true);return true;}
+  }
+  // Unknown cases stay visible for staff, with one acknowledgement when rules are enabled.
+  if(current.auto_rules){await sendReply(id,handoffReply(message),true,true);return true;}
+  await db.from('assistant_messages').update({status:'review'}).eq('id',id).eq('status','pending');return false;
 }
 
 type GraphMessage = {id?: string; created_time?: string; from?: {id?: string}; to?: {data?: {id?: string}[]}; message?: string};
@@ -64,7 +99,7 @@ export async function syncInstagramInbox(freshSince?: number) {
   const catalog=await getCatalog(db);
   const now=Date.now();
   const cutoff=typeof freshSince==='number'?Math.max(now-120000,Math.min(freshSince,now)):now;
-  const candidates=new Map<string,string>();
+  const candidates=new Set<string>();
   const rows=payload.data.slice(0,10).flatMap(conversation=>{
     const open:GraphMessage[]=[];
     for(const m of (conversation.messages?.data||[]).slice(0,10)){
@@ -73,10 +108,10 @@ export async function syncInstagramInbox(freshSince?: number) {
       if(!m.id||!m.from?.id||!/^\d+$/.test(m.from.id)||!m.to?.data?.some(r=>r.id===account)||!Number.isFinite(time)||time<now-24*60*60*1000||time>now+60000)continue;
       open.push(m);
     }
-    const draft=open.every(m=>typeof m.message==='string')?groupRuleReply(open.map(m=>m.message!),catalog,settings.faq||[]):null;
+    const fresh=freshSince!==undefined&&open.every(x=>Date.parse(x.created_time!)>=cutoff);
     return open.map((m,i)=>{
-      if(i===0&&settings.auto_rules&&draft?.autoSafe&&open.every(x=>Date.parse(x.created_time!)>=cutoff)&&freshSince!==undefined)candidates.set(m.id!,draft.text);
-      return {external_id:m.id!,sender_id:m.from!.id!,received_at:new Date(m.created_time!).toISOString(),body:typeof m.message==='string'?m.message.slice(0,2000):'[Media or unsupported message]',status:draft?.autoSafe?'pending':'review'};
+      if(i===0&&fresh&&(settings.auto_rules||settings.auto_ai_faq))candidates.add(m.id!);
+      return {external_id:m.id!,sender_id:m.from!.id!,received_at:new Date(m.created_time!).toISOString(),body:typeof m.message==='string'?m.message.slice(0,2000):'[Media or unsupported message]',status:fresh&&typeof m.message==='string'?'pending':'review'};
     });
   });
   if(!rows.length)return {imported:0,checked:payload.data.length,sent:0};
@@ -87,16 +122,7 @@ export async function syncInstagramInbox(freshSince?: number) {
   let sent=0;
   await Promise.all(eligible.map(async m=>{
     try{
-      const {data:current}=await db.from('assistant_settings').select('auto_rules').eq('id',true).single();
-      if(!current?.auto_rules)return;
-      const {data:history,error:historyError}=await db.from('assistant_messages').select('id,status,body,received_at').eq('sender_id',m.sender_id).order('received_at',{ascending:false}).order('created_at',{ascending:false}).limit(20);
-      if(historyError||history?.[0]?.id!==m.id)return;
-      const open=[];for(const row of history||[]){if(row.status==='sent')break;open.push(row);}
-      if(open.some(row=>row.status!=='pending'||Date.parse(row.received_at)<cutoff)||!groupRuleReply(open.map(row=>row.body),catalog,settings.faq||[])?.autoSafe){
-        await db.from('assistant_messages').update({status:'review'}).eq('id',m.id).eq('status','pending');return;
-      }
-      await sendReply(m.id,candidates.get(m.external_id)!,true);
-      sent++;
+      if(await processAutomaticThread(m.sender_id,m.id,catalog,settings,cutoff))sent++;
     }catch{console.warn('Instagram inbox sync: automatic send not confirmed');}
   }));
   console.info('Instagram inbox sync: completed',{imported:data?.length||0,checked:payload.data.length,sent});
