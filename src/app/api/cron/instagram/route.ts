@@ -25,8 +25,9 @@ export async function POST(request: Request) {
       const {data:settings,error}=await db.from('assistant_settings').select('faq').eq('id',true).single();
       if(error||!settings)throw new Error('Assistant settings could not be loaded');
       const rule=groupRuleReply(['إسلام عليكم','ايه التشرتات اللي عندكم','و أسعارهما','و في توصيل لتركيا','إسطنبول'],catalog,settings.faq);
-      const ai=await answerConversation(db,'لو بحب التيشيرتات اللي فيها فكرة وعايز اعرف الفرق بين التصميمات، ترشحولي ايه؟ واغسلها ازاي؟',catalog,settings.faq);
-      return Response.json({ok:!!rule&&!!ai,rule:rule?.text||null,ai:ai?.text||null});
+      const diagnostic:{output?:string;reason?:string}={};
+      const ai=await answerConversation(db,'لو بحب التيشيرتات اللي فيها فكرة وعايز اعرف الفرق بين التصميمات، ترشحولي ايه؟ واغسلها ازاي؟',catalog,settings.faq,[],diagnostic);
+      return Response.json({ok:!!rule&&!!ai,rule:rule?.text||null,ai:ai?.text||null,diagnostic});
     }
     const result = await syncInstagramInbox(body.checkOnly === true ? undefined : Date.now() - 120_000);
     console.info('Instagram scheduled sync completed', result);
