@@ -7,10 +7,21 @@ export type CatalogProduct = {
 export type Faq={question:string;aliases:string[];answer:string};
 export type Draft={text:string;source:'rule'|'ai'|'review';autoSafe:boolean};
 const site='https://www.duthur.co';
-const normalize=(s:string)=>s.toLowerCase().normalize('NFKC').replace(/[٠-٩۰-۹]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.includes(c)?'٠١٢٣٤٥٦٧٨٩'.indexOf(c):'۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[\u064b-\u065f\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/[^\p{L}\p{N}\s]/gu,' ').replace(/\s+/g,' ').trim();
+export const normalize=(s:string)=>s.toLowerCase().normalize('NFKC').replace(/[٠-٩۰-۹]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.includes(c)?'٠١٢٣٤٥٦٧٨٩'.indexOf(c):'۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[\u064b-\u065f\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/[^\p{L}\p{N}\s]/gu,' ').replace(/\s+/g,' ').trim();
 export function needsHuman(message:string){
   const q=normalize(message);
-  return /تعاون|شراكة|تسويق|اعلان|مؤثر|جملة|شكوى|شكوي|استرجاع|استرداد|استبدال|ارجاع|تبديل|وصلني|طلبية|حجز|احجز|عايز اطلب|بدي اطلب|تاكيد طلب|حولت|دفعت|تحويل بنكي|رقم طلب|partnership|collab|wholesale|refund|complaint|return|exchange|order number|paid|iş birliği|işbirliği|iade|şikayet|toptan/.test(q);
+  return /تعاون|شراك[ةه]|تسويق|اعلان|مؤثر|بالجمل[ةه]|بيع جمل[ةه]|سعر الجمل[ةه]|شكوى|شكوي|استرجاع|استرداد|استبدال|ارجاع|تبديل|وصلني|طلبي[ةه]|حجز|احجز|عايز اطلب|بدي اطلب|اريد اطلب|تاكيد طلب|حولت|دفعت|تحويل بنكي|رقم طلب|وين طلبي|فين طلبي|تتبع طلبي|سعر خاص|خصم خاص|partnership|collab|wholesale|refund|complaint|return|exchange|order number|my order|paid|iş birliği|işbirliği|iade|şikayet|toptan/.test(q);
+}
+export function privateOrUnsupported(message:string){
+  return message.length>500 || /\[Media or unsupported message\]|(?:\+?\d[\s().-]*){9,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:iban|password|mahallesi|sokak|daire|adresim)\b|عنواني|رقم هاتفي|رقمي|كلمة مرور|رمز التحقق/i.test(message);
+}
+export function handoffReply(message:string):string {
+  const q=normalize(message),l=localeFor(message);
+  const partnership=/تعاون|شراك[ةه]|تسويق|اعلان|مؤثر|بالجمل[ةه]|بيع جمل[ةه]|سعر الجمل[ةه]|partnership|collab|wholesale|iş birliği|işbirliği|toptan/.test(q);
+  if(l==='tr')return partnership?'Merhaba, ilginiz için teşekkür ederiz. İş birliği detaylarını buradan paylaşabilirsiniz; ekibimiz inceleyip size dönüş yapacak.':'Mesajınızı aldık. Ekibimiz konuyu inceleyip size buradan dönüş yapacak.';
+  if(l==='en')return partnership?'Thanks for reaching out! Feel free to share the collaboration details here. Our team will review them and get back to you.':'Thanks for your message. Our team will review the details and get back to you here.';
+  if(/عايز اطلب|بدي اطلب|اريد اطلب|حجز|احجز|تاكيد طلب/.test(q))return 'تمام، ابعتلنا التصميم والمقاس والمدينة، وفريقنا رح يتابع معك ويتأكد من التوفر وباقي التفاصيل قبل الدفع إن شاء الله.';
+  return partnership?'هلا فيك، يعطيك العافية 🤍 ابعتلنا تفاصيل فكرة التعاون، والإدارة رح تراجعها وتتواصل معك.':'تمام، وصلتنا رسالتك. فريق دُثُر رح يراجع التفاصيل ويتواصل معك هون إن شاء الله.';
 }
 export function manualOnlyFaq(f:Faq){return /يدوي فقط|تعاون|collaboration|partnership/i.test(f.question)||needsHuman(f.question);}
 const names:Record<string,string[]>={
@@ -46,14 +57,15 @@ function measurements(q:string){
   return null;
 }
 export function localeFor(message:string):'ar'|'en'|'tr'{
-  return /[\u0600-\u06ff]/.test(message)?'ar':/\b(merhaba|selam|site|fiyat|ne kadar|web sitesi|kargo|beden|boy|kilo|ödeme)\b/i.test(message)?'tr':'en';
+  return /[\u0600-\u06ff]/.test(message)?'ar':/\b(merhaba|selam|site|fiyat|ne kadar|web sitesi|kargo|beden|boy|kilo|ödeme|nerede|neredesiniz|mağaza|nakış|baskı|marka|iade|teslimat|yıkama|teşekkür)\b/i.test(message)?'tr':'en';
 }
 export function ruleReply(message:string,products:CatalogProduct[],faq:Faq[]=[]):Draft|null{
-  if(needsHuman(message))return null;
+  if(needsHuman(message)||privateOrUnsupported(message))return null;
   const raw=normalize(message),locale=localeFor(message),ar=locale==='ar',tr=locale==='tr';
   const rule=(text:string):Draft=>({text,source:'rule',autoSafe:true});
   const q=raw.replace(/^(السلام عليكم ورحمة الله وبركاته|السلام عليكم|سلام عليكم|مرحبا|اهلا|هلا|merhaba|selam|hello|hi)\s+/,'');
-  if(/^(السلام عليكم|سلام عليكم|السلام عليكم ورحمة الله وبركاته|مرحبا|اهلا|هلا|hello|hi|hey|merhaba|selam)$/.test(raw))return rule(ar?'وعليكم السلام، هلا فيك 🤍 أنا المساعد الآلي لدُثُر، كيف أقدر أساعدك؟':tr?'Merhaba! DUTHUR otomatik asistanıyım. Nasıl yardımcı olabilirim?':'Hi! I’m DUTHUR’s automated assistant. How can I help?');
+  if(/^(السلام عليكم|سلام عليكم|السلام عليكم ورحمة الله وبركاته|سلام عليكم ورحمة الله وبركاته|مرحبا|اهلا|اهلا وسهلا|هلا|hello|hi|hey|merhaba|selam)$/.test(raw))return rule(ar?(/سلام عليكم/.test(raw)?'وعليكم السلام ورحمة الله وبركاته، هلا فيك 🤍 كيف نقدر نساعدك؟':'هلا فيك 🤍 كيف نقدر نساعدك؟'):tr?'Merhaba! Nasıl yardımcı olabiliriz?':'Hi! How can we help?');
+  if(/^(هل انت روبوت|هل انت بوت|انت بوت|انت روبوت|هل هذا رد الي|هل انت ذكاء اصطناعي|are you a bot|are you ai|are you human|bot musun)$/.test(q))return rule(ar?'ده نظام الردود الخاص بدُثُر، وفريقنا بيتابع معك لو احتجت مساعدة إضافية.':tr?'DUTHUR’un otomatik yanıt sistemiyim. Gerektiğinde ekibimiz yardımcı olur.':'This is DUTHUR’s automated reply system. Our team can help when needed.');
   if(/^(لينك|لينك الموقع|رابط الموقع|الموقع|website|website link|site|web sitesi)$/.test(q))return rule(ar?'تقدر تشوف كل التصميمات على موقعنا: '+site+'/ar/products':tr?'Tüm tasarımlar: '+site+'/tr/products':'Explore our designs: '+site+'/en/products');
   const matched=faq.filter(f=>!manualOnlyFaq(f)&&[f.question,...f.aliases].some(v=>normalize(v)===q));
   if(matched.length===1&&matched[0].answer.trim())return rule(matched[0].answer.trim());
@@ -68,7 +80,18 @@ export function ruleReply(message:string,products:CatalogProduct[],faq:Faq[]=[])
     if(!available.length)return rule(`المقاس الأقرب لك غالبًا ${size} حسب التقدير، لكنه غير متوفر حاليًا. نقدر نراجع معك جدول المقاسات لو تحب.`);
     return rule(`حسب طولك ووزنك، المقاس الأقرب لك غالبًا ${size} (تقديري حسب القصّة). متوفر حاليًا في: ${available.map(p=>shortTitle(p,'ar')).join('، ')}. تحب التيشيرت واسع أكثر ولا أقرب للمقاس العادي؟`);
   }
-  const priceWords='(?:سعر|السعر|بكام|بكم|كم سعر|كم السعر|الاسعار|اسعار|الاسعار كام|الاسعار كم|كم الاسعار|سعر التيشيرت|سعره|كم سعر التيشيرت|ما هو سعر التيشيرت|price|how much|fiyat|ne kadar)';
+  // Live stock inquiries: never claim stock without the matching active variant.
+  const sizeQuery=q.match(/(?:مقاس|سايز|beden|size)\s*(xxl|xl|s|m|l)\b|\b(xxl|xl|s|m|l)\s*(?:متوفر|موجود|var mi|available)\b/);
+  if(sizeQuery&&/متوفر|موجود|عندكم|في مقاس|في سايز|available|var mi|var mı/.test(q)){
+    const sz=(sizeQuery[1]||sizeQuery[2]).toUpperCase();
+    const named=products.filter(p=>[...(names[p.slug]||[]),p.title_ar,p.title_en,p.title_tr].some(n=>n&&q.includes(normalize(n))));
+    const chosen=named.length?named:products;
+    const available=chosen.filter(p=>p.product_variants.some(v=>v.active&&v.stock_quantity>0&&Object.values(v.option_values).some(x=>x.toUpperCase()===sz)));
+    if(ar)return rule(available.length?('مقاس '+sz+' متوفر حاليًا في: '+available.map(p=>shortTitle(p,'ar')).join('، ')+'. تحب نساعدك تختار التصميم؟'):('للأسف مقاس '+sz+' مش متوفر حاليًا في '+(named.length?'التصميم المطلوب':'التصاميم الموجودة')+'.'));
+    if(tr)return rule(available.length?sz+' beden şu anda mevcut: '+available.map(p=>shortTitle(p,'tr')).join(', '):sz+' beden şu anda stokta yok.');
+    return rule(available.length?sz+' is currently available in: '+available.map(p=>shortTitle(p,'en')).join(', '):sz+' is currently out of stock.');
+  }
+  const priceWords='(?:سعر|السعر|بكام|بكم|كم سعر|كم السعر|الاسعار|اسعار|الاسعار كام|الاسعار كم|كم الاسعار|سعر التيشيرت|سعره|كم سعر التيشيرت|ما هو سعر التيشيرت|قديش|قديش السعر|السعر كم|سعر التيشرت|كم سعر التيشرت|بكم التيشيرت|بكام التيشيرت|كم التيشيرت|price|how much|fiyat|ne kadar)';
   const pricePattern=new RegExp('^'+priceWords+'(?: من فضلك| لو سمحت| كام| كم)?$');
   const selections=products.filter(p=>[...(names[p.slug]||[]),p.title_ar,p.title_en,p.title_tr,p.slug].filter(Boolean).some(n=>{const name=normalize(n);return name&&q.includes(name)&&pricePattern.test(q.replace(name,'').trim());}));
   const generic=pricePattern.test(q);
@@ -91,6 +114,7 @@ export function groupRuleReply(messages:string[],products:CatalogProduct[],faq:F
   if(entries.some(e=>!e.reply?.autoSafe))return null;
   const substantive=entries.filter(e=>!/^(السلام عليكم|سلام عليكم|السلام عليكم ورحمة الله وبركاته|مرحبا|اهلا|هلا|hello|hi|hey|merhaba|selam)$/.test(normalize(e.message)));
   const selected=substantive.length?substantive:entries;
-  if(new Set(selected.map(e=>e.reply!.text)).size!==1)return null;
-  return selected[0].reply;
+  const replies=[...new Set(selected.map(e=>e.reply!.text))];
+  if(replies.length>3)return null;
+  return {text:replies.join('\n\n').slice(0,1500),source:'rule',autoSafe:true};
 }
