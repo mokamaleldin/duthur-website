@@ -83,3 +83,14 @@ export function ruleReply(message:string,products:CatalogProduct[],faq:Faq[]=[])
   if(tr)return rule(`${rows}\nBeden seçimi için boy ve kilonuzu yazabilirsiniz. ${site}/tr/products`);
   return rule(`${rows}\nSend your height and weight if you need help with sizing. ${site}/en/products`);
 }
+
+// A burst of identical approved answers (optionally a greeting) is one conversation turn.
+export function groupRuleReply(messages:string[],products:CatalogProduct[],faq:Faq[]=[]):Draft|null {
+  if(!messages.length||messages.length>5)return null;
+  const entries=messages.map(message=>({message,reply:ruleReply(message,products,faq)}));
+  if(entries.some(e=>!e.reply?.autoSafe))return null;
+  const substantive=entries.filter(e=>!/^(السلام عليكم|سلام عليكم|السلام عليكم ورحمة الله وبركاته|مرحبا|اهلا|هلا|hello|hi|hey|merhaba|selam)$/.test(normalize(e.message)));
+  const selected=substantive.length?substantive:entries;
+  if(new Set(selected.map(e=>e.reply!.text)).size!==1)return null;
+  return selected[0].reply;
+}
