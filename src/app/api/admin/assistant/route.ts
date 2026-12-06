@@ -22,7 +22,7 @@ export async function GET(){
 export async function POST(request:Request){
   const db=await adminClient();if(!db)return Response.json({error:'Forbidden'},{status:403});
   const origin=request.headers.get('origin');
-  const allowedOrigins=[new URL(request.url).origin,'https://www.duthur.co'];
+  const allowedOrigins=[new URL(request.url).origin,'https://www.duthur.co','https://duthur.co'];
   if(!origin || !allowedOrigins.includes(origin))return Response.json({error:'Invalid origin'},{status:403});
   try{
     const parsed=schema.safeParse(await request.json());if(!parsed.success)return Response.json({error:'Invalid request'},{status:400});
