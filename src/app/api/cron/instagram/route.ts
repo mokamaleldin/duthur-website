@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import { testAiConnection } from '@/lib/assistant/agent';
 import { syncInstagramInbox } from '@/lib/assistant/instagram';
 
 export const runtime = 'nodejs';
@@ -15,6 +16,7 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== 'object') return Response.json({ error: 'Invalid request' }, { status: 400 });
   try {
+    if (body.checkAi === true) return Response.json({ ok: await testAiConnection() });
     const result = await syncInstagramInbox(body.checkOnly === true ? undefined : Date.now() - 120_000);
     console.info('Instagram scheduled sync completed', result);
     return Response.json({ ok: true, ...result });
