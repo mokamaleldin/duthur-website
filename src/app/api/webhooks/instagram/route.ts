@@ -2,7 +2,7 @@ import { after } from 'next/server';
 import { verifySignature, sendReply } from '@/lib/assistant/instagram';
 import { serviceClient } from '@/lib/assistant/server';
 import { getCatalog, matchApprovedFaq } from '@/lib/assistant/agent';
-import { ruleReply, needsHuman } from '@/lib/assistant/rules';
+import { groupRuleReply, needsHuman } from '@/lib/assistant/rules';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
@@ -51,11 +51,11 @@ export async function POST(request:Request) {
           if(!latest||latest.status!=='pending')continue;
           // A previous unanswered handoff, multiple open questions, or unsupported intent stays with staff.
           const open=[];for(const m of history||[]){if(m.status==='sent')break;open.push(m);}
-          const hardReview=open.some(m=>m.status==='review'||m.status==='uncertain'||needsHuman(m.body));
-          if(hardReview||open.length>1){await db.from('assistant_messages').update({status:'review'}).eq('id',latest.id).eq('status','pending');continue;}
-          const draft=ruleReply(latest.body,catalog,settings.faq||[]);
+          const hardReview=open.some(m=>m.status!=='pending'||needsHuman(m.body));
+          if(hardReview){await db.from('assistant_messages').update({status:'review'}).eq('id',latest.id).eq('status','pending');continue;}
+          const draft=groupRuleReply(open.map(m=>m.body),catalog,settings.faq||[]);
           if(draft?.autoSafe){if(settings.auto_rules)await sendReply(latest.id,draft.text,true);continue;}
-          if(settings.auto_ai_faq){const approved=await matchApprovedFaq(latest.body,settings.faq||[]);if(approved?.autoSafe){await sendReply(latest.id,approved.text,true);continue;}}
+          if(settings.auto_ai_faq&&open.length===1){const approved=await matchApprovedFaq(latest.body,settings.faq||[]);if(approved?.autoSafe){await sendReply(latest.id,approved.text,true);continue;}}
           await db.from('assistant_messages').update({status:'review'}).eq('id',latest.id).eq('status','pending');
         }catch{/* retained for staff */}
       }
