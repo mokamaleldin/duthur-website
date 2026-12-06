@@ -1,8 +1,7 @@
 import { after } from 'next/server';
-import { verifySignature, sendReply } from '@/lib/assistant/instagram';
+import { verifySignature, processAutomaticThread } from '@/lib/assistant/instagram';
 import { serviceClient } from '@/lib/assistant/server';
-import { getCatalog, matchApprovedFaq } from '@/lib/assistant/agent';
-import { groupRuleReply, needsHuman } from '@/lib/assistant/rules';
+import { getCatalog } from '@/lib/assistant/agent';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
@@ -34,7 +33,7 @@ export async function POST(request:Request) {
         if(!Number.isFinite(timestamp)||timestamp<=0||timestamp>Date.now()+60000) continue;
         const sender=String(event.sender.id);
         const body=typeof event.message.text==='string'?event.message.text.slice(0,2000):'[Media or unsupported message]';
-        const {data,error}=await db.from('assistant_messages').upsert({external_id:String(event.message.mid),sender_id:sender,received_at:new Date(timestamp).toISOString(),body,status:typeof event.message.text!=='string'||needsHuman(body)?'review':'pending'},{onConflict:'external_id',ignoreDuplicates:true}).select('id').maybeSingle();
+        const {data,error}=await db.from('assistant_messages').upsert({external_id:String(event.message.mid),sender_id:sender,received_at:new Date(timestamp).toISOString(),body,status:typeof event.message.text!=='string'?'review':'pending'},{onConflict:'external_id',ignoreDuplicates:true}).select('id').maybeSingle();
         if(error)throw error;
         if(data){stored++;senders.add(sender);}
       }
@@ -46,17 +45,8 @@ export async function POST(request:Request) {
       try{catalog=await getCatalog(db);}catch{return;}
       for(const sender of senders){
         try{
-          const {data:history}=await db.from('assistant_messages').select('id,body,status').eq('sender_id',sender).order('received_at',{ascending:false}).order('created_at',{ascending:false}).limit(20);
-          const latest=history?.[0];
-          if(!latest||latest.status!=='pending')continue;
-          // A previous unanswered handoff, multiple open questions, or unsupported intent stays with staff.
-          const open=[];for(const m of history||[]){if(m.status==='sent')break;open.push(m);}
-          const hardReview=open.some(m=>m.status!=='pending'||needsHuman(m.body));
-          if(hardReview){await db.from('assistant_messages').update({status:'review'}).eq('id',latest.id).eq('status','pending');continue;}
-          const draft=groupRuleReply(open.map(m=>m.body),catalog,settings.faq||[]);
-          if(draft?.autoSafe){if(settings.auto_rules)await sendReply(latest.id,draft.text,true);continue;}
-          if(settings.auto_ai_faq&&open.length===1){const approved=await matchApprovedFaq(latest.body,settings.faq||[]);if(approved?.autoSafe){await sendReply(latest.id,approved.text,true);continue;}}
-          await db.from('assistant_messages').update({status:'review'}).eq('id',latest.id).eq('status','pending');
+          const {data:latest}=await db.from('assistant_messages').select('id,received_at').eq('sender_id',sender).order('received_at',{ascending:false}).order('created_at',{ascending:false}).limit(1).maybeSingle();
+          if(latest)await processAutomaticThread(sender,latest.id,catalog,settings,Date.now()-120000);
         }catch{/* retained for staff */}
       }
     });
