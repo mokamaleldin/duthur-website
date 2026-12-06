@@ -13,7 +13,7 @@ export function needsHuman(message:string){
   return /تعاون|شراك[ةه]|تسويق|اعلان|مؤثر|بالجمل[ةه]|بيع جمل[ةه]|سعر الجمل[ةه]|شكوى|شكوي|استرجاع|استرداد|استبدال|ارجاع|تبديل|وصلني|طلبي[ةه]|حجز|احجز|عايز اطلب|بدي اطلب|اريد اطلب|تاكيد طلب|حولت|دفعت|تحويل بنكي|رقم طلب|وين طلبي|فين طلبي|تتبع طلبي|سعر خاص|خصم خاص|partnership|collab|wholesale|refund|complaint|return|exchange|order number|my order|paid|iş birliği|işbirliği|iade|şikayet|toptan/.test(q);
 }
 export function privateOrUnsupported(message:string){
-  return message.length>500 || /\[Media or unsupported message\]|(?:\+?\d[\s().-]*){9,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:iban|password|mahallesi|sokak|daire|adresim)\b|عنواني|رقم هاتفي|رقمي|كلمة مرور|رمز التحقق/i.test(message);
+  return message.length>500 || /\[Media or unsupported message\]|(?:\+?\d[\s().-]*){9,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:iban|password|mahallesi|sokak|daire|adresim)\b|عنواني|رقم هاتفي|رقمي|كلمة مرور|رمز التحقق/i.test(message.replace(/[٠-٩۰-۹]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.includes(c)?'٠١٢٣٤٥٦٧٨٩'.indexOf(c):'۰۱۲۳۴۵۶۷۸۹'.indexOf(c))));
 }
 export function handoffReply(message:string):string {
   const q=normalize(message),l=localeFor(message);
@@ -110,6 +110,11 @@ export function ruleReply(message:string,products:CatalogProduct[],faq:Faq[]=[])
 // A burst of identical approved answers (optionally a greeting) is one conversation turn.
 export function groupRuleReply(messages:string[],products:CatalogProduct[],faq:Faq[]=[]):Draft|null {
   if(!messages.length||messages.length>5)return null;
+  // Height and weight often arrive as two consecutive DMs.
+  if(messages.length>1&&!messages.some(m=>needsHuman(m)||privateOrUnsupported(m))&&measurements(normalize(messages.join(' ')))){
+    const combined=ruleReply(messages.join(' '),products,faq);
+    if(combined?.autoSafe)return combined;
+  }
   const entries=messages.map(message=>({message,reply:ruleReply(message,products,faq)}));
   if(entries.some(e=>!e.reply?.autoSafe))return null;
   const substantive=entries.filter(e=>!/^(السلام عليكم|سلام عليكم|السلام عليكم ورحمة الله وبركاته|مرحبا|اهلا|هلا|hello|hi|hey|merhaba|selam)$/.test(normalize(e.message)));
