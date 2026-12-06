@@ -44,9 +44,9 @@ export async function sendReply(id: string, text: string, automatic=false) {
 
 type GraphMessage = {id?: string; created_time?: string; from?: {id?: string}; to?: {data?: {id?: string}[]}; message?: string};
 
-// Fallback for an administrator when webhook delivery is unavailable.
-// Import the open inbound sequence. Only newly observed, recent approved
-// conversations may auto-reply during an authenticated dashboard polling session.
+// Server-side fallback when webhook delivery is unavailable.
+// Import open inbound sequences; only newly observed, recent approved
+// conversations may auto-reply during an authenticated sync.
 export async function syncInstagramInbox(freshSince?: number) {
   const db=serviceClient();
   const version=process.env.INSTAGRAM_GRAPH_VERSION, account=process.env.INSTAGRAM_ACCOUNT_ID, token=process.env.INSTAGRAM_ACCESS_TOKEN;
@@ -57,7 +57,7 @@ export async function syncInstagramInbox(freshSince?: number) {
   url.searchParams.set('platform','instagram');
   url.searchParams.set('limit','10');
   url.searchParams.set('fields','id,updated_time,messages.limit(10){id,created_time,from,to,message}');
-  const res=await fetch(url,{headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(10000)});
+  const res=await fetch(url,{headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(20000)});
   if(!res.ok)throw new Error('Instagram could not return conversations. Check permissions and token.');
   const payload=await res.json() as {data?:{messages?:{data?:GraphMessage[]}}[]};
   if(!Array.isArray(payload.data))throw new Error('Unexpected response from Instagram');
@@ -83,7 +83,7 @@ export async function syncInstagramInbox(freshSince?: number) {
   const {data,error}=await db.from('assistant_messages').upsert(rows,{onConflict:'external_id',ignoreDuplicates:true}).select('id,external_id,sender_id');
   if(error)throw new Error('Could not save messages to the inbox.');
   // Only the process that inserted a new message can send it; the webhook uses the same unique ID.
-  const eligible=(data||[]).filter(m=>candidates.has(m.external_id)).slice(0,3);
+  const eligible=(data||[]).filter(m=>candidates.has(m.external_id)).slice(0,10);
   let sent=0;
   await Promise.all(eligible.map(async m=>{
     try{
@@ -97,9 +97,9 @@ export async function syncInstagramInbox(freshSince?: number) {
       }
       await sendReply(m.id,candidates.get(m.external_id)!,true);
       sent++;
-    }catch{console.warn('Instagram dashboard sync: automatic send not confirmed');}
+    }catch{console.warn('Instagram inbox sync: automatic send not confirmed');}
   }));
-  console.info('Instagram dashboard sync: completed',{imported:data?.length||0,checked:payload.data.length,sent});
+  console.info('Instagram inbox sync: completed',{imported:data?.length||0,checked:payload.data.length,sent});
   return {imported:data?.length||0,checked:payload.data.length,sent};
 }
 
