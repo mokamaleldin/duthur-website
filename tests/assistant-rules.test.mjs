@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ruleReply,estimateSize,needsHuman} from '../src/lib/assistant/rules.ts';
+import {ruleReply,estimateSize,needsHuman,groupRuleReply} from '../src/lib/assistant/rules.ts';
 const product={slug:'example',title_ar:'بلا عقارب',title_en:'Without Hands',title_tr:'Saat',base_price:900,product_variants:[{active:true,stock_quantity:2,price:820,option_values:{Size:'L'}}]};
 test('greeting is free and identifies itself as automated',()=>assert.match(ruleReply('السلام عليكم',[]).text,/المساعد الآلي/));
 test('current available variant price rather than base price',()=>assert.match(ruleReply('بكام بلا عقارب؟',[product]).text,/820/));
@@ -19,3 +19,10 @@ test('current sale discount only if catalog provides compare price',()=>{assert.
 test('collaboration and custom handoff are never automatically answered',()=>{assert.equal(needsHuman('عايز تعاون'),true);assert.equal(ruleReply('عايز تعاون',[],[{question:'عايز تعاون',aliases:[],answer:'reply'}]),null);});
 test('approximate size follows storefront and checks availability',()=>{assert.equal(estimateSize(184,99),'XL');assert.equal(estimateSize(181,125),null);assert.match(ruleReply('الوزن ٩٩ك الطول ١٨٤',[product]).text,/غير متوفر/);});
 test('manual followups stay manual',()=>assert.equal(ruleReply('متابعة السعر يدوي فقط',[],[{question:'متابعة السعر (يدوي فقط)',aliases:[],answer:'reminder'}]),null));
+
+test('a greeting and repeated approved question produce one reply, ambiguous bursts stay manual',()=>{
+const faq=[{question:'في شحن',aliases:['الشحن داخل تركيا'],answer:'متاح لكل تركيا'}];
+assert.equal(groupRuleReply(['في شحن','الشحن داخل تركيا','السلام عليكم'],[],faq).text,faq[0].answer);
+assert.equal(groupRuleReply(['في شحن','عايز تعاون'],[],faq),null);
+assert.equal(groupRuleReply(['في شحن','؟'],[],faq),null);
+});
