@@ -1,7 +1,7 @@
 import 'server-only';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { serviceClient } from './server';
-import { groupRuleReply, needsHuman, privateOrUnsupported, handoffReply, type CatalogProduct, type Faq } from './rules';
+import { groupRuleReply, needsHuman, privateOrUnsupported, handoffReply, formatCustomerReply, type CatalogProduct, type Faq } from './rules';
 import { getCatalog, answerConversation } from './agent';
 
 export function verifySignature(body: string, signature: string | null, secret: string) {
@@ -11,6 +11,7 @@ export function verifySignature(body: string, signature: string | null, secret: 
 }
 
 export async function sendReply(id: string, text: string, automatic=false, handoff=false) {
+  if(automatic)text=formatCustomerReply(text);
   const db = serviceClient();
   const version=process.env.INSTAGRAM_GRAPH_VERSION, account=process.env.INSTAGRAM_ACCOUNT_ID, token=process.env.INSTAGRAM_ACCESS_TOKEN;
   if (!version || !/^v\d+\.\d+$/.test(version) || !account || !/^\d+$/.test(account) || !token) throw new Error('Instagram credentials not configured');
