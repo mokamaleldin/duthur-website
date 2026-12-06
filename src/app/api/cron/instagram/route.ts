@@ -3,6 +3,7 @@ import { syncInstagramInbox } from '@/lib/assistant/instagram';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
+export const preferredRegion = 'fra1';
 
 export async function POST(request: Request) {
   const secret = process.env.INSTAGRAM_SYNC_SECRET;
@@ -17,8 +18,9 @@ export async function POST(request: Request) {
     const result = await syncInstagramInbox(body.checkOnly === true ? undefined : Date.now() - 120_000);
     console.info('Instagram scheduled sync completed', result);
     return Response.json({ ok: true, ...result });
-  } catch {
-    console.error('Instagram scheduled sync failed');
+  } catch (error) {
+    const reason = error instanceof Error && /^(Instagram credentials not configured|Assistant settings could not be loaded|Instagram could not return conversations. Check permissions and token.|Unexpected response from Instagram|Catalog unavailable|Could not save messages to the inbox.|The operation was aborted due to timeout)$/.test(error.message) ? error.message : 'Unexpected upstream error';
+    console.error('Instagram scheduled sync failed', { reason });
     return Response.json({ ok: false, error: 'Instagram sync failed' }, { status: 502 });
   }
 }
