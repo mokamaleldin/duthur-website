@@ -107,7 +107,7 @@ export async function syncInstagramInbox(freshSince?: number) {
   const res=await fetch(url,{headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(20000)});
   if(!res.ok){
     const failure=await res.json().catch(()=>null);
-    console.warn('Instagram conversation API rejected',{http:res.status,code:failure?.error?.code,subcode:failure?.error?.error_subcode,type:failure?.error?.type});
+    console.warn('Instagram conversation API rejected',{http:res.status,code:failure?.error?.code,subcode:failure?.error?.error_subcode,type:failure?.error?.type,detail:typeof failure?.error?.message==='string'?failure.error.message.replace(/(?:EAA|IGAA|IGQV)[A-Za-z0-9_\-]+/g,'[redacted]').replace(/\b\d{8,}\b/g,'[id]').slice(0,350):undefined});
     throw new Error('Instagram could not return conversations. Check permissions and token.');
   }
   const payload=await res.json() as {data?:{messages?:{data?:GraphMessage[]}}[]};
