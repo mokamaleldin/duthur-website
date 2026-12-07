@@ -35,6 +35,10 @@ const names:Record<string,string[]>={
   'duthur-min-huna-alasl-oversize-tshirt':['من هنا الاصل','من هنا اصل','min huna al asl','min huna alasl'],
   'duthur-walilhurriya-alhamra-bab-oversize-tshirt':['وللحرية الحمراء باب','للحرية الحمراء باب','على الحرية الحمراء باب','الحرية الحمراء','walilhurriya alhamra bab'],
 };
+export function mentionedProducts(message:string,products:CatalogProduct[]):CatalogProduct[]{
+  const q=normalize(message);
+  return products.filter(p=>[...(names[p.slug]||[]),p.title_ar,p.title_en,p.title_tr,p.slug].filter(Boolean).some(n=>q.includes(normalize(n))));
+}
 const shortTitle=(p:CatalogProduct,locale:'ar'|'en'|'tr')=>locale==='ar'?p.title_ar.split('—')[0].trim():p[('title_'+locale) as 'title_ar'|'title_en'|'title_tr'];
 function priceLabel(p:CatalogProduct,locale:'ar'|'en'|'tr'){
   const v=p.product_variants.filter(v=>v.active&&v.stock_quantity>0);
@@ -56,7 +60,7 @@ export function estimateSize(height:number,weight:number){
   const nearest=(v:number,centers:number[])=>centers.reduce((best,x,i)=>Math.abs(v-x)<Math.abs(v-centers[best])?i:best,0);
   return sizes[Math.max(nearest(height,[165,173,180,185,190]),nearest(weight,[56.5,67.5,80,93.5,109]))];
 }
-function measurements(q:string){
+export function measurements(q:string){
   const h=q.match(/(?:الطول|طول|طولي|طوال|height|boy)\s*(\d{3})\b/)||q.match(/\b(\d{3})\s*(?:cm|سم|سنتيمتر)\b/);
   const w=q.match(/(?:الوزن|وزن|وزني|وازن|weight|kilo)\s*(\d{2,3})\b/)||q.match(/\b(\d{2,3})\s*(?:kg|كغ|كجم|كيلو|ك)\b/);
   if(h&&w)return {height:Number(h[1]),weight:Number(w[1])};

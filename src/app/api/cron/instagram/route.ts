@@ -2,7 +2,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { testAiConnection, answerConversation, getCatalog } from '@/lib/assistant/agent';
 import { serviceClient } from '@/lib/assistant/server';
 import { groupRuleReply, needsHuman, routineFallback } from '@/lib/assistant/rules';
-import { syncInstagramInbox } from '@/lib/assistant/instagram';
+import { syncInstagramInbox, chooseSalesReply, checkSalesGraph } from '@/lib/assistant/instagram';
+import { planSalesTurn, parseReferral, referralProduct, salesFacts } from '@/lib/assistant/sales';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -40,6 +41,39 @@ export async function POST(request: Request) {
         return {q,human:needsHuman(q),source:answer?.source||'fallback',handoff:answer?.handoff||needsHuman(q),text:answer?.text||routineFallback(q,catalog,settings.faq).text};
       }));
       return Response.json({ok:answers.every((a,i)=>a.handoff===(i===3)&&a.source!=='fallback'),answers});
+    }
+    if(body.checkSalesGraph===true)return Response.json(await checkSalesGraph());
+    // Synthetic only: deliberately never call sendReply, sync, or insert customer records here.
+    if(body.checkSales===true){
+      const db=serviceClient(),catalog=await getCatalog(db);
+      const {data:settings,error}=await db.from('assistant_settings').select('faq,auto_rules,auto_ai_faq').eq('id',true).single();
+      if(error||!settings)throw new Error('Assistant settings could not be loaded');
+      const product=catalog.find(p=>p.slug.includes('bila-aqarib'))?.slug||null;
+      const cases=[
+        {name:'price from ad',bodies:['بكام؟'],context:[],ad:product},
+        {name:'price objection',bodies:['السعر غالي شوية، ليه كده؟'],context:['Customer: بلا عقارب بكام؟','Brand: السعر الحالي موجود على الموقع.'],ad:product},
+        {name:'split measurements',bodies:['وزني 90 كيلو'],context:['Customer: عايز أعرف مقاسي','Brand: ابعت طولك ووزنك','Customer: طولي 190 سم'],ad:product},
+        {name:'previous Meta reply',bodies:['طيب ازاي اطلب؟'],context:['Customer: في شحن لتركيا؟','Brand: الشحن متاح لكل تركيا، الدفع مسبق.'],ad:product},
+        {name:'policies',bodies:['في محل او استلام من مكان؟ و الدفع عند الباب؟'],context:[],ad:null},
+        {name:'close without pressure',bodies:['تمام شكرا مش هشتري حاليا'],context:['Brand: تقدر تطلب من الموقع.'],ad:null},
+        {name:'collaboration',bodies:['عايز اعمل تعاون معاكم'],context:[],ad:null},
+        {name:'unknown ad',bodies:['بكام اللي في الإعلان؟'],context:[],ad:'__unknown_ad__'},
+        {name:'stock alternative',bodies:['لو المقاس XL مش موجود في التصميم ده، فيه بديل؟'],context:['Customer: عايز بلا عقارب','Brand: عندنا أكتر من تصميم.'],ad:product},
+      ];
+      const batch=typeof body.batch==='number'?Math.max(0,Math.min(2,Math.floor(body.batch))):0;
+      const results=await Promise.all(cases.slice(batch*3,batch*3+3).map(async test=>{
+        const answer=await chooseSalesReply(db,test.bodies,catalog,settings,test.context,test.ad,false);
+        return {name:test.name,source:answer?.source||null,handoff:answer?.handoff||false,text:answer?.text||null,facts:salesFacts(test.bodies.join(' '),test.context,catalog,test.ad)};
+      }));
+      const time=new Date().toISOString(),previous=new Date(Date.now()-1000).toISOString();
+      const account='100',sender='200',other='300';
+      const msg=(id:string,from:string,to:string,text:string,created_time:string)=>({id,from:{id:from},to:{data:[{id:to}]},message:text,created_time});
+      const previousMeta=[msg('out',account,sender,'السعر 899₺',time),msg('in',sender,account,'بكام؟',previous)];
+      const continued=[msg('new',sender,account,'طيب المقاسات؟',time),msg('out',account,sender,'السعر 899₺',previous)];
+      const independent=[msg('other',other,account,'السعر؟',time)];
+      const referral=parseReferral({message:{referral:{source:'ADS',ad_id:'123456',ref:'بلا عقارب'}}});
+      const checks={skipAnswered:planSalesTurn(previousMeta,account)===null,continueAfterMeta:planSalesTurn(continued,account)?.context[0]==='Brand: السعر 899₺',isolateSenders:planSalesTurn(independent,account,sender)===null,adMapping:!!referral&&referralProduct(referral.hint,catalog)===product};
+      return Response.json({ok:results.every(r=>r.text&&r.handoff===(r.name==='collaboration'))&&Object.values(checks).every(Boolean),checks,results});
     }
     const result = await syncInstagramInbox(body.checkOnly === true ? undefined : Date.now() - 24*60*60_000);
     console.info('Instagram scheduled sync completed', result);
