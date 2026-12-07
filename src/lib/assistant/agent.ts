@@ -3,7 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { policyContent } from '@/lib/i18n';
 import { ruleReply, manualOnlyFaq, needsHuman, privateOrUnsupported, localeFor, safeModelText, cleanReply, formatCustomerReply, type CatalogProduct, type Draft } from './rules';
 import { serviceClient } from './server';
-import { salesFacts, fittingSafety, limitedStockNote } from './sales';
+import { salesFacts, fittingSafety, limitedStockNote, soldOutReply } from './sales';
 
 export async function getCatalog(db: SupabaseClient): Promise<CatalogProduct[]> {
   const { data,error } = await db.from('products').select('slug,title_ar,title_en,title_tr,base_price,compare_at_price,description_ar,description_en,description_tr,material_fit_ar,material_fit_en,material_fit_tr,size_chart,product_variants(option_values,price,compare_at_price,stock_quantity,active)').eq('active',true).limit(60);
@@ -69,6 +69,7 @@ export async function answerConversation(db:SupabaseClient, message:string, cata
   if(error||!settings?.ai_enabled)return null;
   const safety=fittingSafety(message,context,catalog,adProduct);
   if(safety?.standalone)return {text:formatCustomerReply(safety.text),source:'rule',autoSafe:true};
+  const sold=soldOutReply(message,context,catalog,adProduct);if(sold)return sold;
   const priorCustomer=context.filter(x=>x.startsWith('Customer: ')).map(x=>x.slice(10)).join(' ');
   const shortOrSize=/^(?:[smlx]{1,3}|[\d\s.,]+|ok|yes|no|تمام|مم|اوك)$/i.test(message.trim());
   const locale=localeFor(shortOrSize&&priorCustomer?priorCustomer:message.match(/[\p{L}]/u)?message:priorCustomer||context.join(' '));

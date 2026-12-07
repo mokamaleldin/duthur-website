@@ -85,11 +85,27 @@ export function limitedStockNote(message:string,context:string[],catalog:Catalog
   return locale==='ar'?'للتوضيح، متبقي حاليًا '+(count===1?'تيشيرت واحد':count===2?'تيشيرتين':count+' تيشيرتات')+' من مقاس '+size+' في تصميم «'+name+'».':locale==='tr'?name+' tasarımında '+size+' bedenden şu anda '+count+' adet kaldı.':count+' currently left in size '+size+' of '+name+'.';
 }
 
+
+export function soldOutReply(message:string,context:string[],catalog:CatalogProduct[],adProduct:string|null):Draft|null{
+  const q=normalize(message);
+  if(localeFor(message)!=='ar'||needsHuman(message)||privateOrUnsupported(message)||!/متوفر|موجود|عندكم|متاح|خلص|نفد/.test(q)||/يناسب|يلبس|طولي|وزني|طول|وزن|شحن|توصيل|سعر|بكام|دفع|خامة|استبدال|لوجو|لون/.test(q))return null;
+  const facts=salesFacts(message,context,catalog,adProduct);
+  if(!facts.focusedProduct||!facts.selectedSize||facts.selectedStock!==0)return null;
+  const p=catalog.find(p=>p.slug===facts.focusedProduct);
+  if(!p)return null;
+  const size=facts.selectedSize;
+  const alternatives=catalog.filter(x=>x.slug!==p.slug&&x.product_variants.some(v=>v.active&&v.stock_quantity>0&&Object.values(v.option_values).some(n=>n.toUpperCase()===size)));
+  const title=(x:CatalogProduct)=>x.title_ar.split('—')[0].trim();
+  const text='للأسف مقاس '+size+' في تصميم «'+title(p)+'» خلص حاليًا. إن شاء الله نحاول نوفره تاني.'+(alternatives.length?'\n\nالمقاس نفسه متوفر في '+alternatives.map(title).join(' و')+'، لو حابب تشوف التصميمات التانية.':'');
+  return {text:formatCustomerReply(text),source:'rule',autoSafe:true};
+}
+
 export function salesRule(bodies:string[],catalog:CatalogProduct[],faq:Faq[],context:string[],adProduct:string|null):Draft|null{
   // The model must handle contextual questions, objections, ad enquiries, and buying signals.
   // Saved answers are only for standalone, unambiguous, low-cost cases.
   const safety=fittingSafety(bodies.join('\n'),context,catalog,adProduct);
   if(safety?.standalone)return {text:formatCustomerReply(safety.text),source:'rule',autoSafe:true};
+  const sold=soldOutReply(bodies.join('\n'),context,catalog,adProduct);if(sold)return sold;
   if(context.length||adProduct||bodies.some(needsHuman))return null;
   const q=normalize(bodies.join(' '));
   if(/اعلان|مناسب|انسب|اختار|تنصح|غالي|ارخص|خصم|اطلب|اشتري|حجز|فرق|ترشح|مقاس|size|fit|recommend|expensive|buy|order|beden|siparis|pahali/i.test(q))return null;
@@ -99,6 +115,7 @@ export function salesFallback(message:string,catalog:CatalogProduct[],faq:Faq[],
   const facts=salesFacts(message,context,catalog,adProduct);
   const safety=fittingSafety(message,context,catalog,adProduct);
   if(safety?.standalone)return {text:formatCustomerReply(safety.text),source:'rule',autoSafe:true};
+  const sold=soldOutReply(message,context,catalog,adProduct);if(sold)return sold;
   const q=normalize(message);
   const stock=limitedStockNote(message,context,catalog,adProduct);
   if(stock&&localeFor(message)==='ar')return {text:formatCustomerReply('خد وقتك طبعًا.\n\n'+stock),source:'rule',autoSafe:true};
