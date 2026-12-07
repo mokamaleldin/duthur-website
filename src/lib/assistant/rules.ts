@@ -68,7 +68,7 @@ export function localeFor(message:string):'ar'|'en'|'tr'{
 export function ruleReply(message:string,products:CatalogProduct[],faq:Faq[]=[]):Draft|null{
   if(needsHuman(message)||privateOrUnsupported(message))return null;
   const raw=normalize(message),locale=localeFor(message),ar=locale==='ar',tr=locale==='tr';
-  const rule=(text:string):Draft=>({text,source:'rule',autoSafe:true});
+  const rule=(text:string):Draft=>({text:formatCustomerReply(text),source:'rule',autoSafe:true});
   const q=raw.replace(/^(السلام عليكم ورحمة الله وبركاته|السلام عليكم|اسلام عليكم|سلام عليكم|مرحبا|اهلا|هلا|merhaba|selam|hello|hi)\s+/,'');
   if(isGreeting(raw))return rule(ar?(/سلام عليكم/.test(raw)?'وعليكم السلام ورحمة الله وبركاته، أهلًا بك.':'أهلًا بك، كيف نقدر نساعدك؟'):tr?'Merhaba! Nasıl yardımcı olabiliriz?':'Hi! How can we help?');
   if(/^(هل انت روبوت|هل انت بوت|انت بوت|انت روبوت|هل هذا رد الي|هل انت ذكاء اصطناعي|are you a bot|are you ai|are you human|bot musun)$/.test(q))return rule(ar?'ده نظام الردود الخاص بدُثُر، وفريقنا بيتابع معك لو احتجت مساعدة إضافية.':tr?'DUTHUR’un otomatik yanıt sistemiyim. Gerektiğinde ekibimiz yardımcı olur.':'This is DUTHUR’s automated reply system. Our team can help when needed.');
@@ -167,6 +167,8 @@ export function groupRuleReply(messages:string[],products:CatalogProduct[],faq:F
 // even if the model returns one long paragraph. Safe to call more than once.
 export function formatCustomerReply(value:string):string {
   let text=value.replace(/\r\n?/g,'\n').replace(/\\n/g,'\n').replace(/[ \t]+$/gm,'').trim();
+  // Brand introductions must not mention the city of origin. Preserve delivery/location facts.
+  text=text.replace(/(?:[،,]\s*)?(?:بدأنا|بدانا|بدأ|بدا|انطلقنا|انطلق|تأسس|تأسسنا)\s+(?:من|في)\s+(?:إسطنبول|اسطنبول|إستانبول|استانبول|Istanbul)(?=[.،,!؟\s]|$)/giu,'').replace(/\b(?:we |DUTHUR )?(?:started|was founded|launched|originated) in Istanbul\b[,.]?\s*/gi,'').trim();
   // Separate a greeting from the answer, without adding a greeting.
   text=text.replace(/^(وعليكم السلام ورحمة الله وبركاته|وعليكم السلام ورحمة الله|وعليكم السلام)(?:[،.!؟][ \t]+|[ \t]+(?!ورحمة|رحمة|وبركاته|بركاته))(?=\S)/u,'$1.\n\n');
   // Quoted product/price lists commonly produced by the model.
@@ -179,8 +181,20 @@ export function formatCustomerReply(value:string):string {
   text=text.replace(/([.!؟])[\t ]+(?=(?:الشحن|التوصيل|بالنسبة للشحن|بالنسبة للتوصيل|الخامة|التطريز|طريقة الطلب|الدفع|للطلب|للغسيل|تقدر تشوف|يمكنك الاطلاع|لو تحب|إذا حابب)(?:\s|$))/gu,'$1\n\n');
   // Split shipping destinations when the previous phrase ends in a price.
   text=text.replace(new RegExp('('+money+')\\s*[،,]\\s*(?:و\\s*)?(?=(?:إلى|الى|لباقي|خارج|داخل|باقي|لكل|في باقي)\\s)','gu'),'$1\n');
-  // Links should be on their own lines (not wrapped in Markdown).
-  text=text.replace(/[ \t]+(?=https?:\/\/)/gu,'\n');
+  // Break every complete sentence into a readable paragraph; preserve URLs, decimals,
+  // existing bullet groups and abbreviations. Short one-sentence answers remain short.
+  text=text.split('\n').map(line=>{
+    if(/^https?:\/\//i.test(line))return line;
+    if(/^\s*(?:•|[-–]|\d+[.)]\s)/u.test(line))return line.replace(/([.!؟])\s+(?=(?:تقدر|يمكنك|تقدروا|لو تحب|إذا|الشحن|التوصيل|الدفع|الخامة|للطلب|You can|Shipping|Delivery|Payment)\s)/giu,'$1\n\n');
+    return line.replace(/([.!؟؛?!。])[\t ]+(?=[\p{L}\p{N}«“])/gu,'$1\n\n');
+  }).join('\n');
+  // Move price lists onto separate lines, including comma-separated unquoted items.
+  text=text.replace(new RegExp('('+money+')\\s*[,،]\\s*(?:و\\s*)?(?=[^\\n]{1,80}(?:—|–|:)\\s*'+money+')','gu'),'$1\n');
+  // Separate the shipping destinations and their prices even in comma-free copied text.
+  text=text.replace(new RegExp('('+money+')[.،,]?\\s+(?:و\\s*)?(?=(?:داخل|خارج|إلى|الى|لباقي|باقي)\\s)','gu'),'$1\n');
+  // Each link is visually detached from the answer. No Markdown link syntax.
+  text=text.replace(/[ \t]+(?=https?:\/\/)/gu,'\n\n').replace(/([^\n])\n(?=https?:\/\/)/gu,'$1\n\n');
+  text=text.replace(/\n(?=• )/g,(m,offset,whole)=>offset>0&&whole[offset-1]!== '\n'&& !/(?:^|\n)• [^\n]*$/.test(whole.slice(0,offset))?'\n\n':m);
   return text.replace(/:\n(?=• )/g,':\n\n').replace(/[ \t]*\n[ \t]*/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
 }
 
