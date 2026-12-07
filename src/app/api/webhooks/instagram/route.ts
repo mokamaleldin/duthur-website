@@ -4,7 +4,7 @@ import { serviceClient } from '@/lib/assistant/server';
 import { getCatalog } from '@/lib/assistant/agent';
 
 export const runtime = 'nodejs';
-export const maxDuration = 30;
+export const maxDuration = 60;
 export async function GET(request:Request) {
   const p=new URL(request.url).searchParams, token=process.env.INSTAGRAM_VERIFY_TOKEN;
   if(token && p.get('hub.mode')==='subscribe' && p.get('hub.verify_token')===token) return new Response(p.get('hub.challenge')||'');
@@ -33,7 +33,7 @@ export async function POST(request:Request) {
         if(!Number.isFinite(timestamp)||timestamp<=0||timestamp>Date.now()+60000) continue;
         const sender=String(event.sender.id);
         const body=typeof event.message.text==='string'?event.message.text.slice(0,2000):'[Media or unsupported message]';
-        const {data,error}=await db.from('assistant_messages').upsert({external_id:String(event.message.mid),sender_id:sender,received_at:new Date(timestamp).toISOString(),body,status:typeof event.message.text!=='string'?'review':'pending'},{onConflict:'external_id',ignoreDuplicates:true}).select('id').maybeSingle();
+        const {data,error}=await db.from('assistant_messages').upsert({external_id:String(event.message.mid),sender_id:sender,received_at:new Date(timestamp).toISOString(),body,status:'pending'},{onConflict:'external_id',ignoreDuplicates:true}).select('id').maybeSingle();
         if(error)throw error;
         if(data){stored++;senders.add(sender);}
       }
@@ -48,7 +48,7 @@ export async function POST(request:Request) {
       for(const sender of senders){
         try{
           const {data:latest}=await db.from('assistant_messages').select('id,received_at').eq('sender_id',sender).order('received_at',{ascending:false}).order('created_at',{ascending:false}).limit(1).maybeSingle();
-          if(latest && Date.now()-Date.parse(latest.received_at)>=7500)await processAutomaticThread(sender,latest.id,catalog,settings,Date.now()-120000);
+          if(latest && Date.now()-Date.parse(latest.received_at)>=7500)await processAutomaticThread(sender,latest.id,catalog,settings,Date.now()-24*60*60_000);
         }catch{/* retained for staff */}
       }
     });

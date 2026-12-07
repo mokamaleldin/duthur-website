@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { testAiConnection, answerConversation, getCatalog } from '@/lib/assistant/agent';
 import { serviceClient } from '@/lib/assistant/server';
-import { groupRuleReply } from '@/lib/assistant/rules';
+import { groupRuleReply, needsHuman, routineFallback } from '@/lib/assistant/rules';
 import { syncInstagramInbox } from '@/lib/assistant/instagram';
 
 export const runtime = 'nodejs';
@@ -30,7 +30,18 @@ export async function POST(request: Request) {
       const ai=await answerConversation(db,'لو بحب التيشيرتات اللي فيها فكرة وعايز اعرف الفرق بين التصميمات، ترشحولي ايه؟ واغسلها ازاي؟',catalog,settings.faq,[],diagnostic);
       return Response.json({ok:!!rule&&!!ai&&!!sizing,rule:rule?.text||null,sizing:sizing?.text||null,ai:ai?.text||null,diagnostic});
     }
-    const result = await syncInstagramInbox(body.checkOnly === true ? undefined : Date.now() - 15*60_000);
+    if(body.checkBroad===true){
+      const db=serviceClient();const catalog=await getCatalog(db);
+      const {data:settings,error}=await db.from('assistant_settings').select('faq').eq('id',true).single();
+      if(error||!settings)throw new Error('Assistant settings could not be loaded');
+      const questions=['هل عندكم استبدال؟ وازاي الدفع؟','طيب بالنسبة للمقاسات ايه المتاح وازاي اعرف مقاسي والتوصيل فين؟','شفت اعلان معاكم، هل اقدر اطلب اونلاين؟','حابب اعمل تعاون معاكم في اعلان'];
+      const answers=await Promise.all(questions.map(async q=>{
+        const answer=groupRuleReply([q],catalog,settings.faq)||await answerConversation(db,q,catalog,settings.faq,['كنت بسأل عن التيشيرتات المتاحة']);
+        return {q,human:needsHuman(q),source:answer?.source||'fallback',handoff:answer?.handoff||needsHuman(q),text:answer?.text||routineFallback(q,catalog,settings.faq).text};
+      }));
+      return Response.json({ok:answers.every((a,i)=>a.handoff===(i===3)&&a.source!=='fallback'),answers});
+    }
+    const result = await syncInstagramInbox(body.checkOnly === true ? undefined : Date.now() - 24*60*60_000);
     console.info('Instagram scheduled sync completed', result);
     return Response.json({ ok: true, ...result });
   } catch (error) {

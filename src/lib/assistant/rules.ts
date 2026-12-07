@@ -5,15 +5,21 @@ export type CatalogProduct = {
   product_variants:{option_values:Record<string,string>;price:number;compare_at_price?:number|null;stock_quantity:number;active:boolean}[];
 };
 export type Faq={question:string;aliases:string[];answer:string};
-export type Draft={text:string;source:'rule'|'ai'|'review';autoSafe:boolean};
+export type Draft={text:string;source:'rule'|'ai'|'review';autoSafe:boolean;handoff?:boolean};
 const site='https://www.duthur.co';
 export const normalize=(s:string)=>s.toLowerCase().normalize('NFKC').replace(/[٠-٩۰-۹]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.includes(c)?'٠١٢٣٤٥٦٧٨٩'.indexOf(c):'۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[\u064b-\u065f\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/[^\p{L}\p{N}\s]/gu,' ').replace(/\s+/g,' ').trim();
 export function needsHuman(message:string){
   const q=normalize(message);
-  return /تعاون|شراك[ةه]|تسويق|اعلان|مؤثر|بالجمل[ةه]|بيع جمل[ةه]|سعر الجمل[ةه]|شكوى|شكوي|استرجاع|استرداد|استبدال|ارجاع|تبديل|وصلني|حجز|احجز|تاكيد طلب|حولت|دفعت|تحويل بنكي|رقم طلب|وين طلبي|فين طلبي|تتبع طلبي|سعر خاص|خصم خاص|partnership|collab|wholesale|complaint|order number|my order|paid|iş birliği|işbirliği|iade|şikayet|toptan/.test(q);
+  // Only actual individual decisions, not questions about ordinary policies.
+  return /(?:^|\s)(?:تعاون|شراك[ةه]|partnership|collab(?:oration)?|iş birliği|işbirliği)(?:\s|$)|(?:ممكن|حابب|حاب|بدي|عايز|اريد|نريد|عرض|اقتراح)\s+(?:نعمل |نعقد |نتفق على )?(?:تعاون|شراك[ةه]|اعلان معكم|اعمل اعلان)|(?:سعر الجمل[ةه]|بالجمل[ةه]|طلب جمل[ةه]|wholesale|toptan)|(?:دفعت|حولت|ارسلت الحواله|تم الدفع|تم التحويل|i (?:have )?paid|payment sent|odeme yaptim)|(?:وين طلبي|فين طلبي|تتبع طلبي|طلبي لم يصل|طلبي ما وصل|وصلني غلط|وصلني تالف|وصلني مقاس غلط|رقم طلبي|my order (?:has not|is late|did not|never arrived)|where is my order|siparisim nerede)|(?:اريد|عايز|عاوز|بدي|حابب|ارغب)\s+(?:استرجاع|استرداد|استبدال|ارجاع|تبديل)(?:\s|$)|(?:اعملولي|تعملولي|ادوني|ممكن تعطوني)\s+(?:خصم خاص|سعر خاص)|(?:i want (?:a refund|to return|to exchange)|refund my order|iade etmek istiyorum)/i.test(q);
 }
 export function privateOrUnsupported(message:string){
-  return message.length>500 || /\[Media or unsupported message\]|(?:\+?\d[\s().-]*){9,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:iban|password|mahallesi|sokak|daire|adresim)\b|عنواني|رقم هاتفي|رقمي|كلمة مرور|رمز التحقق/i.test(message.replace(/[٠-٩۰-۹]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.includes(c)?'٠١٢٣٤٥٦٧٨٩'.indexOf(c):'۰۱۲۳۴۵۶۷۸۹'.indexOf(c))));
+  return /\[Media or unsupported message\]|(?:\+?\d[\s().-]*){9,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:iban|password|mahallesi|sokak|daire|adresim)\b|عنواني|رقم هاتفي|رقمي|كلمة مرور|رمز التحقق/i.test(message.replace(/[٠-٩۰-۹]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.includes(c)?'٠١٢٣٤٥٦٧٨٩'.indexOf(c):'۰۱۲۳۴۵۶۷۸۹'.indexOf(c))));
+}
+export function safeModelText(message:string):string {
+  return message.split('\n').map(line=>privateOrUnsupported(line)
+    ? (line==='[Media or unsupported message]'?'[Customer sent an attachment; contents unavailable]':'[Private details omitted; direct customer to secure checkout if needed]')
+    : line).join('\n').slice(0,6000);
 }
 export function handoffReply(message:string):string {
   const q=normalize(message),l=localeFor(message);
@@ -23,7 +29,7 @@ export function handoffReply(message:string):string {
   if(/عايز اطلب|بدي اطلب|اريد اطلب|حجز|احجز|تاكيد طلب/.test(q))return 'ابعتلنا التصميم والمقاس والمدينة، وهنأكد لك التوفر وتفاصيل الطلب قبل الدفع.';
   return partnership?'شكرًا لاهتمامك بدُثُر. ممكن تبعتلنا تفاصيل التعاون؟ الإدارة هتراجعها وتتواصل معك.':'هنراجع طلبك ونتواصل معك في أقرب وقت ممكن.';
 }
-export function manualOnlyFaq(f:Faq){return /يدوي فقط|تعاون|collaboration|partnership/i.test(f.question)||needsHuman(f.question);}
+export function manualOnlyFaq(f:Faq){return /يدوي فقط|تعاون|collaboration|partnership/i.test(f.question);}
 const names:Record<string,string[]>={
   'duthur-bila-aqarib-oversize-tshirt':['بلا عقارب','بلاعقارب','bila aqarib'],
   'duthur-min-huna-alasl-oversize-tshirt':['من هنا الاصل','من هنا اصل','min huna al asl','min huna alasl'],
@@ -122,7 +128,7 @@ export function groupRuleReply(messages:string[],products:CatalogProduct[],faq:F
   // Restrict the deterministic path to these topics; more complex requests still go to the model.
   const joined=parts.join(' ');
   const sizeAndShipping=/مقاسات|المقاس|مقاس/.test(joined)&&/توصيل|شحن/.test(joined)&&/متاح|متوفر|مناسب|اختار|اعرف/.test(joined);
-  if(sizeAndShipping&&localeFor(joined)==='ar'&&!/\d|استرجاع|استبدال|خصم|سعر التيشيرت|موديل اخر|مدة|كم يوم|متى|امتى|دفع|طلب|خامة|تطريز|لون/.test(joined)&&!products.some(p=>(names[p.slug]||[]).some(n=>joined.includes(normalize(n))))){
+  if(sizeAndShipping&&localeFor(joined)==='ar'&&!/\b(?:xxl|xl|s|m|l)\b|\d|استرجاع|استبدال|خصم|سعر التيشيرت|موديل اخر|مدة|كم يوم|متى|امتى|دفع|طلب|خامة|تطريز|لون/.test(joined)&&!products.some(p=>(names[p.slug]||[]).some(n=>joined.includes(normalize(n))))){
     const sizes=['S','M','L','XL','XXL'];
     const available=sizes.filter(sz=>products.some(p=>p.product_variants.some(v=>v.active&&v.stock_quantity>0&&Object.values(v.option_values).some(x=>x.toUpperCase()===sz))));
     const shipping=faq.find(f=>f.question==='الشحن داخل تركيا');
@@ -146,6 +152,8 @@ export function groupRuleReply(messages:string[],products:CatalogProduct[],faq:F
     const combined=ruleReply(messages.join(' '),products,faq);
     if(combined?.autoSafe)return combined;
   }
+  // A stock rule must not swallow other questions in the same message.
+  if(messages.some(m=>/مقاس|سايز|size|beden/i.test(m)&&/شحن|توصيل|سعر|دفع|استرجاع|خامة|تطريز|لون|shipping|price|payment|kargo|fiyat/i.test(m)))return null;
   const entries=messages.map(message=>({message,reply:ruleReply(message,products,faq)}));
   if(entries.some(e=>!e.reply?.autoSafe))return null;
   const substantive=entries.filter(e=>!isGreeting(e.message));
@@ -174,4 +182,36 @@ export function formatCustomerReply(value:string):string {
   // Links should be on their own lines (not wrapped in Markdown).
   text=text.replace(/[ \t]+(?=https?:\/\/)/gu,'\n');
   return text.replace(/:\n(?=• )/g,':\n\n').replace(/[ \t]*\n[ \t]*/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
+}
+
+/** Low-cost factual fallback: never guess when AI is temporarily unavailable. */
+export function routineFallback(message:string,products:CatalogProduct[],faq:Faq[],context:string[]=[]):Draft {
+  const q=normalize(message),locale=localeFor(message.match(/[\p{L}]/u)?message:context.join(' '));
+  const exact=ruleReply(message,products,faq);if(exact)return exact;
+  const ar=locale==='ar';
+  const topics: [RegExp,string][]=[
+    [/شحن|توصيل|shipping|delivery|kargo/,'الشحن داخل تركيا'],
+    [/دفع|الدفع|payment|odeme|ödeme/,'طريقة الدفع'],
+    [/مكان|محل|عنوان المحل|location|nerede/,'مكان المحل'],
+    [/واتساب|whatsapp/,'واتساب'],
+    [/تطريز خاص|طباعة|على الطلب|custom embroidery|özel nakış/,'طباعة وتطريز حسب الطلب'],
+    [/غسيل|غسل|wash|yıkama/,'العناية والغسيل'],
+    [/طريقة الطلب|كيف اطلب|ازاي اطلب|عايز اطلب|بدي اطلب|احجز|حجز|how to order/,'طريقة الطلب'],
+    [/مقاس|مقاسات|size|beden/,'اختيار المقاس'],
+    [/خامة|قماش|material|fabric/,'الخامة والتطريز'],
+    [/لون|الوان|color|renk/,'ألوان التيشيرت'],
+  ];
+  const parts:string[]=[];
+  if(ar){
+    if(/سعر|اسعار|بكام|بكم|قديش|تصاميم|تيشرتات|تيشيرتات/.test(q)){
+      const price=ruleReply('السعر',products,faq);if(price)parts.push(price.text);
+    }
+    for(const [pattern,topic] of topics){
+      if(pattern.test(q)){
+        const f=faq.find(x=>x.question===topic);if(f&&!manualOnlyFaq(f))parts.push(cleanReply(f.answer));
+      }
+    }
+  }
+  if(!parts.length)parts.push(ar?'ممكن توضح لنا استفسارك أكثر أو تبعت اسم التصميم اللي تقصده؟':locale==='tr'?'Sorunuzu biraz daha açabilir misiniz? Hangi tasarım hakkında bilgi almak istersiniz?':'Could you clarify what you would like to know, or which design you mean?');
+  return {text:formatCustomerReply([...new Set(parts)].join('\n\n')).slice(0,1500),source:'rule',autoSafe:true};
 }

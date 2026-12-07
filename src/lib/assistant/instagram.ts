@@ -1,7 +1,7 @@
 import 'server-only';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { serviceClient } from './server';
-import { groupRuleReply, needsHuman, privateOrUnsupported, handoffReply, formatCustomerReply, type CatalogProduct, type Faq } from './rules';
+import { groupRuleReply, needsHuman, privateOrUnsupported, handoffReply, routineFallback, formatCustomerReply, type CatalogProduct, type Faq } from './rules';
 import { getCatalog, answerConversation } from './agent';
 
 export function verifySignature(body: string, signature: string | null, secret: string) {
@@ -53,7 +53,7 @@ export async function processAutomaticThread(sender:string,id:string,catalog:Cat
     // A delivered reply closes the previous turn, not the entire conversation.
     if(row.status==='sent'||row.replied_at)break;
     if(Date.parse(row.received_at)<cutoff)break;
-    if(row.status==='review'&&(needsHuman(row.body)||privateOrUnsupported(row.body)))break;
+    if(row.status==='review'&&needsHuman(row.body)&&open.length>0)break;
     open.push(row);
   }
   if(open.some(row=>!['pending','review'].includes(row.status)||row.replied_at||Date.parse(row.received_at)<cutoff)){
@@ -65,26 +65,21 @@ export async function processAutomaticThread(sender:string,id:string,catalog:Cat
   const message=bodies.join('\n');
   const {data:current}=await db.from('assistant_settings').select('auto_rules,auto_ai_faq').eq('id',true).single();
   if(!current?.auto_rules&&!current?.auto_ai_faq)return false;
-  if(bodies.some(needsHuman)||bodies.some(privateOrUnsupported)){
-    if(current.auto_rules){
-      // Don't send a reply to unsupported attachment-only messages; route to staff.
-      if(bodies.some(b=>b==='[Media or unsupported message]')){
-        await db.from('assistant_messages').update({status:'review'}).eq('id',id).eq('status','pending');return false;
-      }
-      await sendReply(id,handoffReply(message),true,true);return true;
-    }
-    await db.from('assistant_messages').update({status:'review'}).eq('id',id).eq('status','pending');return false;
-  }
-  const draft=groupRuleReply(bodies,catalog,settings.faq||[]);
+  const human=bodies.some(needsHuman);
+  const draft=human?null:groupRuleReply(bodies,catalog,settings.faq||[]);
   if(draft?.autoSafe&&current.auto_rules){await sendReply(id,draft.text,true);return true;}
-  if(current.auto_ai_faq&&message.length<=500){
+  if(current.auto_ai_faq){
     const approved=await answerConversation(db,message,catalog,settings.faq||[],context);
-    if(approved?.autoSafe){await sendReply(id,approved.text,true);return true;}
+    if(approved?.autoSafe){await sendReply(id,approved.text,true,Boolean(approved.handoff||human));return true;}
   }
-  // Temporary model errors must not strand a conversation after a single attempt.
-  // Retry through the next scheduled sync, bounded to 10 minutes to protect the budget.
-  if(current.auto_ai_faq&&Date.now()-Date.parse(history[0].received_at)<10*60_000){
+  if(human&&current.auto_rules){await sendReply(id,handoffReply(message),true,true);return true;}
+  // Retry a transient model outage briefly, then give a useful factual reply rather than silently dropping it.
+  if(current.auto_ai_faq&&Date.now()-Date.parse(history[0].received_at)<2*60_000){
     console.warn('Instagram automatic answer unavailable; pending for retry');return false;
+  }
+  if(current.auto_ai_faq&&!human){
+    const fallback=routineFallback(message,catalog,settings.faq||[],context);
+    await sendReply(id,fallback.text,true);return true;
   }
   await db.from('assistant_messages').update({status:'review'}).eq('id',id).eq('status','pending');return false;
 }
@@ -114,7 +109,7 @@ export async function syncInstagramInbox(freshSince?: number) {
   if(!Array.isArray(payload.data))throw new Error('Unexpected response from Instagram');
   const catalog=await getCatalog(db);
   const now=Date.now();
-  const cutoff=typeof freshSince==='number'?Math.max(now-15*60_000,Math.min(freshSince,now)):now;
+  const cutoff=typeof freshSince==='number'?Math.max(now-24*60*60_000,Math.min(freshSince,now)):now;
   const candidates=new Set<string>();
   const rows=payload.data.slice(0,25).flatMap(conversation=>{
     const open:GraphMessage[]=[];
@@ -127,20 +122,26 @@ export async function syncInstagramInbox(freshSince?: number) {
     const fresh=freshSince!==undefined&&open.length>0&&Date.parse(open[0].created_time!)>=cutoff;
     const quiet=freshSince!==undefined&&open.length>0&&now-Date.parse(open[0].created_time!)>=8000;
     return open.map((m,i)=>{
-      if(i===0&&quiet&&(settings.auto_rules||settings.auto_ai_faq))candidates.add(m.id!);
-      return {external_id:m.id!,sender_id:m.from!.id!,received_at:new Date(m.created_time!).toISOString(),body:typeof m.message==='string'?m.message.slice(0,2000):'[Media or unsupported message]',status:fresh&&Date.parse(m.created_time!)>=cutoff&&typeof m.message==='string'?'pending':'review'};
+      if(i===0&&fresh&&quiet&&(settings.auto_rules||settings.auto_ai_faq))candidates.add(m.id!);
+      return {external_id:m.id!,sender_id:m.from!.id!,received_at:new Date(m.created_time!).toISOString(),body:typeof m.message==='string'?m.message.slice(0,2000):'[Media or unsupported message]',status:fresh&&Date.parse(m.created_time!)>=cutoff?'pending':'review'};
     });
   });
   if(!rows.length)return {imported:0,checked:payload.data.length,sent:0};
   const {data,error}=await db.from('assistant_messages').upsert(rows,{onConflict:'external_id',ignoreDuplicates:true}).select('id,external_id,sender_id');
   if(error)throw new Error('Could not save messages to the inbox.');
   // Pick up pending messages already inserted by a webhook or by a prior poll during the quiet period.
-  const {data:eligibleRows,error:eligibilityError}=candidates.size?await db.from('assistant_messages').select('id,external_id,sender_id').in('external_id',[...candidates]).eq('status','pending').limit(25):{data:[],error:null};
+  const {data:eligibleRows,error:eligibilityError}=candidates.size?await db.from('assistant_messages').select('id,external_id,sender_id,status,body,reply,replied_at').in('external_id',[...candidates]).in('status',['pending','review']).limit(25):{data:[],error:null};
   if(eligibilityError)throw new Error('Could not load pending messages');
   const eligible=eligibleRows||[];
   let sent=0;
   await Promise.all(eligible.map(async m=>{
     try{
+      // Recover old unanswered routine turns only when Meta confirms they are still open.
+      if(m.status==='review'){
+        if(m.reply||m.replied_at||needsHuman(m.body)||!settings.auto_ai_faq)return;
+        const {data:requeued}=await db.from('assistant_messages').update({status:'pending'}).eq('id',m.id).eq('status','review').is('reply',null).is('replied_at',null).select('id').maybeSingle();
+        if(!requeued)return;
+      }
       if(await processAutomaticThread(m.sender_id,m.id,catalog,settings,now-24*60*60_000))sent++;
     }catch{console.warn('Instagram inbox sync: automatic send not confirmed');}
   }));
