@@ -50,13 +50,13 @@ export async function processAutomaticThread(sender:string,id:string,catalog:Cat
   const {data:history,error}=await db.from('assistant_messages').select('id,status,body,received_at,replied_at,reply').eq('sender_id',sender).order('received_at',{ascending:false}).order('created_at',{ascending:false}).limit(20);
   if(error||history?.[0]?.id!==id||history[0].status!=='pending')return false;
   const open=[];for(const row of history){
-    if(row.status==='sent')break;
-    // Older generic handoff acknowledgements must not permanently lock ordinary new inquiries.
-    if(row.replied_at && row.status==='review' && /^تمام، وصلتنا رسالتك/.test(row.reply||''))break;
-    if(Date.parse(row.received_at)<cutoff && row.status==='pending')break;
+    // A delivered reply closes the previous turn, not the entire conversation.
+    if(row.status==='sent'||row.replied_at)break;
+    if(Date.parse(row.received_at)<cutoff)break;
+    if(row.status==='review'&&(needsHuman(row.body)||privateOrUnsupported(row.body)))break;
     open.push(row);
   }
-  if(open.some(row=>row.status!=='pending'||row.replied_at||Date.parse(row.received_at)<cutoff)){
+  if(open.some(row=>!['pending','review'].includes(row.status)||row.replied_at||Date.parse(row.received_at)<cutoff)){
     await db.from('assistant_messages').update({status:'review'}).eq('id',id).eq('status','pending');return false;
   }
   if(!open.length)return false;
@@ -81,7 +81,11 @@ export async function processAutomaticThread(sender:string,id:string,catalog:Cat
     const approved=await answerConversation(db,message,catalog,settings.faq||[],context);
     if(approved?.autoSafe){await sendReply(id,approved.text,true);return true;}
   }
-  // Do not send a generic brush-off for ordinary questions if the model is unavailable.
+  // Temporary model errors must not strand a conversation after a single attempt.
+  // Retry through the next scheduled sync, bounded to 10 minutes to protect the budget.
+  if(current.auto_ai_faq&&Date.now()-Date.parse(history[0].received_at)<10*60_000){
+    console.warn('Instagram automatic answer unavailable; pending for retry');return false;
+  }
   await db.from('assistant_messages').update({status:'review'}).eq('id',id).eq('status','pending');return false;
 }
 
@@ -101,12 +105,16 @@ export async function syncInstagramInbox(freshSince?: number) {
   url.searchParams.set('limit','25');
   url.searchParams.set('fields','id,updated_time,messages.limit(12){id,created_time,from,to,message}');
   const res=await fetch(url,{headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(20000)});
-  if(!res.ok)throw new Error('Instagram could not return conversations. Check permissions and token.');
+  if(!res.ok){
+    const failure=await res.json().catch(()=>null);
+    console.warn('Instagram conversation API rejected',{http:res.status,code:failure?.error?.code,subcode:failure?.error?.error_subcode,type:failure?.error?.type});
+    throw new Error('Instagram could not return conversations. Check permissions and token.');
+  }
   const payload=await res.json() as {data?:{messages?:{data?:GraphMessage[]}}[]};
   if(!Array.isArray(payload.data))throw new Error('Unexpected response from Instagram');
   const catalog=await getCatalog(db);
   const now=Date.now();
-  const cutoff=typeof freshSince==='number'?Math.max(now-120000,Math.min(freshSince,now)):now;
+  const cutoff=typeof freshSince==='number'?Math.max(now-15*60_000,Math.min(freshSince,now)):now;
   const candidates=new Set<string>();
   const rows=payload.data.slice(0,25).flatMap(conversation=>{
     const open:GraphMessage[]=[];
@@ -117,7 +125,7 @@ export async function syncInstagramInbox(freshSince?: number) {
       open.push(m);
     }
     const fresh=freshSince!==undefined&&open.length>0&&Date.parse(open[0].created_time!)>=cutoff;
-    const quiet=fresh&&now-Date.parse(open[0].created_time!)>=8000;
+    const quiet=freshSince!==undefined&&open.length>0&&now-Date.parse(open[0].created_time!)>=8000;
     return open.map((m,i)=>{
       if(i===0&&quiet&&(settings.auto_rules||settings.auto_ai_faq))candidates.add(m.id!);
       return {external_id:m.id!,sender_id:m.from!.id!,received_at:new Date(m.created_time!).toISOString(),body:typeof m.message==='string'?m.message.slice(0,2000):'[Media or unsupported message]',status:fresh&&Date.parse(m.created_time!)>=cutoff&&typeof m.message==='string'?'pending':'review'};
@@ -133,7 +141,7 @@ export async function syncInstagramInbox(freshSince?: number) {
   let sent=0;
   await Promise.all(eligible.map(async m=>{
     try{
-      if(await processAutomaticThread(m.sender_id,m.id,catalog,settings,cutoff))sent++;
+      if(await processAutomaticThread(m.sender_id,m.id,catalog,settings,now-24*60*60_000))sent++;
     }catch{console.warn('Instagram inbox sync: automatic send not confirmed');}
   }));
   console.info('Instagram inbox sync: completed',{imported:data?.length||0,checked:payload.data.length,sent});
