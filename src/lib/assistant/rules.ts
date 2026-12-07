@@ -118,6 +118,19 @@ export function groupRuleReply(messages:string[],products:CatalogProduct[],faq:F
   const pricesQuestion=(m:string)=>/^(?:و\s*)?(?:اسعارهم|اسعارهما|اسعارها|اسعاركم|سعرهم|السعر|الاسعار|اسعار|بكام|بكم|قديش|كم السعر)$/.test(m);
   const shippingQuestion=(m:string)=>/^(?:و\s*)?(?:(?:هل|في|هل في|عندكم|عندكو)\s+)?(?:توصيل|شحن)(?:\s+(?:لتركيا|داخل تركيا|في تركيا|تركيا|لاسطنبول|داخل اسطنبول|في اسطنبول|اسطنبول))?$/.test(m);
   const istanbul=(m:string)=>/^(?:انا في |انا ب|انا من |داخل |في )?اسطنبول$/.test(m);
+  // Common multi-question sizing turn: answer live availability, fit and delivery together.
+  // Restrict the deterministic path to these topics; more complex requests still go to the model.
+  const joined=parts.join(' ');
+  const sizeAndShipping=/مقاسات|المقاس|مقاس/.test(joined)&&/توصيل|شحن/.test(joined)&&/متاح|متوفر|مناسب|اختار|اعرف/.test(joined);
+  if(sizeAndShipping&&localeFor(joined)==='ar'&&!/\d|استرجاع|استبدال|خصم|سعر التيشيرت|موديل اخر|مدة|كم يوم|متى|امتى|دفع|طلب|خامة|تطريز|لون/.test(joined)&&!products.some(p=>(names[p.slug]||[]).some(n=>joined.includes(normalize(n))))){
+    const sizes=['S','M','L','XL','XXL'];
+    const available=sizes.filter(sz=>products.some(p=>p.product_variants.some(v=>v.active&&v.stock_quantity>0&&Object.values(v.option_values).some(x=>x.toUpperCase()===sz))));
+    const shipping=faq.find(f=>f.question==='الشحن داخل تركيا');
+    if(available.length&&shipping){
+      const stockNotes=available.filter(sz=>products.some(p=>!p.product_variants.some(v=>v.active&&v.stock_quantity>0&&Object.values(v.option_values).some(x=>x.toUpperCase()===sz)))).map(sz=>sz+' متاح في بعض التصاميم فقط.');
+      return {text:formatCustomerReply('المقاسات المتاحة حاليًا: '+available.join('، ')+'.'+(stockNotes.length?'\n'+stockNotes.join('\n'):'')+'\n\nالقصّة Oversized، ابعتلنا طولك ووزنك وقول لنا تحب التيشيرت واسع أكثر ولا أقرب للمقاس العادي، ونرشح لك المقاس المناسب بشكل تقريبي.\n\n'+cleanReply(shipping.answer)),source:'rule',autoSafe:true};
+    }
+  }
   const hasCatalog=parts.some(m=>catalogQuestion(m)||pricesQuestion(m));
   const hasShipping=parts.some(shippingQuestion);
   if(parts.length&&(hasCatalog||hasShipping)&&parts.every(m=>catalogQuestion(m)||pricesQuestion(m)||shippingQuestion(m)||(hasShipping&&istanbul(m)))){
