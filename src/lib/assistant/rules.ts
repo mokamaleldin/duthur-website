@@ -85,9 +85,10 @@ export function ruleReply(message:string,products:CatalogProduct[],faq:Faq[]=[])
   if(m&&/^(?:(?:الطول|طول|طولي|طوال|height|boy|الوزن|وزن|وزني|وازن|weight|kilo|cm|kg|سم|سنتيمتر|كغ|كجم|كيلو|ك)\s*|\d+\s*|و\s*)+$/.test(q)){
     const size=estimateSize(m.height,m.weight);
     if(!ar)return null;
-    if(!size)return rule('هلا فيك 🤍 القياسات دي خارج نطاق التقدير الموثوق عندنا، الأفضل نراجع معك جدول المقاسات قبل الطلب.');
+    if(!size)return rule('للأسف ما نقدرش نرشح لك مقاس مناسب بثقة بالقياسات دي حاليًا. ما نحبش تطلب تيشيرت ويطلع مش مناسب لك.');
     const available=products.filter(p=>p.product_variants.some(v=>v.active&&v.stock_quantity>0&&Object.values(v.option_values).some(x=>x.toUpperCase()===size)));
-    if(!available.length)return rule(`المقاس الأقرب لك غالبًا ${size} حسب التقدير، لكنه غير متوفر حاليًا. نقدر نراجع معك جدول المقاسات لو تحب.`);
+    if(!available.length)return rule(`للأسف المقاس الأقرب لك حسب القياسات هو ${size}، وهو غير متاح حاليًا. ما نحبش نرشح لك مقاس أصغر ويطلع مش مناسب. إن شاء الله نحاول نوفره تاني.`);
+    if(size==='XL'&&(m.weight>=95||m.height>=185))return rule('مقاس XL هو الأقرب في التقدير، لكن عشان ما نرشحش لك مقاس ممكن يطلع ضيق، ممكن تقيس عرض تيشيرت مريح عندك من تحت الإبط للإبط بالسنتيمتر؟');
     return rule(`حسب طولك ووزنك، المقاس الأقرب لك غالبًا ${size} (تقديري حسب القصّة). متوفر حاليًا في: ${available.map(p=>shortTitle(p,'ar')).join('، ')}. تحب التيشيرت واسع أكثر ولا أقرب للمقاس العادي؟`);
   }
   // Live stock inquiries: never claim stock without the matching active variant.
@@ -97,7 +98,7 @@ export function ruleReply(message:string,products:CatalogProduct[],faq:Faq[]=[])
     const named=products.filter(p=>[...(names[p.slug]||[]),p.title_ar,p.title_en,p.title_tr].some(n=>n&&q.includes(normalize(n))));
     const chosen=named.length?named:products;
     const available=chosen.filter(p=>p.product_variants.some(v=>v.active&&v.stock_quantity>0&&Object.values(v.option_values).some(x=>x.toUpperCase()===sz)));
-    if(ar)return rule(available.length?('مقاس '+sz+' متوفر حاليًا في: '+available.map(p=>shortTitle(p,'ar')).join('، ')+'. تحب نساعدك تختار التصميم؟'):('للأسف مقاس '+sz+' مش متوفر حاليًا في '+(named.length?'التصميم المطلوب':'التصاميم الموجودة')+'.'));
+    if(ar)return rule(available.length?('مقاس '+sz+' متوفر حاليًا في: '+available.map(p=>shortTitle(p,'ar')).join('، ')+'. تحب نساعدك تختار التصميم؟'):('للأسف مقاس '+sz+' '+(chosen.some(p=>p.product_variants.some(v=>v.active&&Number(v.stock_quantity)===0&&Object.values(v.option_values).some(x=>x.toUpperCase()===sz)))?'خلص':'مش متوفر')+' حاليًا في '+(named.length?'التصميم المطلوب':'التصاميم الموجودة')+'. إن شاء الله نحاول نوفره تاني.'));
     if(tr)return rule(available.length?sz+' beden şu anda mevcut: '+available.map(p=>shortTitle(p,'tr')).join(', '):sz+' beden şu anda stokta yok.');
     return rule(available.length?sz+' is currently available in: '+available.map(p=>shortTitle(p,'en')).join(', '):sz+' is currently out of stock.');
   }
@@ -112,7 +113,7 @@ export function ruleReply(message:string,products:CatalogProduct[],faq:Faq[]=[])
   // For a single item with varying prices ask staff rather than pretending a fixed quote.
   if(!generic&&new Set(chosen[0].product_variants.filter(v=>v.active&&v.stock_quantity>0).map(v=>Number(v.price))).size!==1)return null;
   const rows=priced.map(({p,label})=>(priced.length>1?'• ':'')+shortTitle(p,locale)+' — '+label).join('\n');
-  if(ar)return rule(`${rows}\n\nالخامة قطن تقيل، والتطريز من الأمام والخلف، والقصّة Oversized.\nتقدر تشوف التصاميم والمقاسات هنا: ${site}/ar/products`);
+  if(ar)return rule(`${rows}\n\nالخامة قطن تقيل بقصّة Oversized، والتصميم بالكامل تطريز في الظهر، ولوجو دُثُر مطرّز من الأمام.\nتقدر تشوف التصاميم والمقاسات هنا: ${site}/ar/products`);
   if(tr)return rule(`${rows}\nBeden seçimi için boy ve kilonuzu yazabilirsiniz. ${site}/tr/products`);
   return rule(`${rows}\nSend your height and weight if you need help with sizing. ${site}/en/products`);
 }
@@ -212,7 +213,7 @@ export function routineFallback(message:string,products:CatalogProduct[],faq:Faq
     [/دفع|الدفع|payment|odeme|ödeme/,'طريقة الدفع'],
     [/مكان|محل|عنوان المحل|location|nerede/,'مكان المحل'],
     [/واتساب|whatsapp/,'واتساب'],
-    [/تطريز خاص|طباعة|على الطلب|custom embroidery|özel nakış/,'طباعة وتطريز حسب الطلب'],
+    [/تطريز خاص|طباعة|على الطلب|لوجو|لوغو|شعار|custom embroidery|logo|özel nakış/,'طباعة وتطريز حسب الطلب'],
     [/غسيل|غسل|wash|yıkama/,'العناية والغسيل'],
     [/طريقة الطلب|كيف اطلب|ازاي اطلب|عايز اطلب|بدي اطلب|احجز|حجز|how to order/,'طريقة الطلب'],
     [/مقاس|مقاسات|size|beden/,'اختيار المقاس'],

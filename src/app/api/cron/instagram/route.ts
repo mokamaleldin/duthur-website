@@ -42,6 +42,18 @@ export async function POST(request: Request) {
       }));
       return Response.json({ok:answers.every((a,i)=>a.handoff===(i===3)&&a.source!=='fallback'),answers});
     }
+    if(body.checkFitAndValue===true){
+      const db=serviceClient(),catalog=await getCatalog(db);
+      const {data:settings,error}=await db.from('assistant_settings').select('faq,auto_rules,auto_ai_faq').eq('id',true).single();
+      if(error||!settings)throw new Error('Assistant settings could not be loaded');
+      const product=catalog.find(p=>p.slug.includes('bila-aqarib'))?.slug||null;
+      const scar=catalog.flatMap(p=>p.product_variants.filter(v=>v.active&&Number(v.stock_quantity)>0&&Number(v.stock_quantity)<=5).map(v=>({product:p,variant:v}))).find(x=>Object.values(x.variant.option_values).some(v=>/^(S|M|L|XL|XXL)$/i.test(v)));
+      const selected=scar?Object.values(scar.variant.option_values).find(v=>/^(S|M|L|XL|XXL)$/i.test(v)):null;
+      const cases=[{name:'price objection',bodies:['طب ليه أسعاركوا غالية كده؟'],context:[],ad:product},{name:'remove front logo',bodies:['ممكن أشيل اللوجو اللي قدام؟'],context:[],ad:product},{name:'unsafe fit',bodies:['طولي 190 سم وزني 110 كيلو، ينفع XL؟'],context:[],ad:product},{name:'borderline fit',bodies:['طولي 182 سم وزني 100 كيلو، اي مقاس؟'],context:[],ad:product},{name:'sold-out XL',bodies:['مقاس XL في بلا عقارب موجود؟'],context:[],ad:product},...(scar&&selected?[{name:'verified low stock',bodies:['لسه بفكر ومش متأكد اطلب ولا لأ'],context:['Customer: '+scar.product.title_ar+' مقاس '+selected],ad:scar.product.slug}]:[])];
+      const batch=body.batch===1?1:0;
+      const results=await Promise.all(cases.slice(batch*3,batch*3+3).map(async t=>{const answer=await chooseSalesReply(db,t.bodies,catalog,settings,t.context,t.ad,false);return {name:t.name,source:answer?.source||null,text:answer?.text||null,handoff:answer?.handoff||false,facts:salesFacts(t.bodies.join(' '),t.context,catalog,t.ad)};}));
+      return Response.json({ok:results.every(t=>t.text&&!t.handoff),results});
+    }
     if(body.checkSalesGraph===true)return Response.json(await checkSalesGraph());
     // Synthetic only: deliberately never call sendReply, sync, or insert customer records here.
     if(body.checkSales===true){
